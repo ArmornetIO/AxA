@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"go.opentelemetry.io/otel"
@@ -19,6 +20,7 @@ type agentClaims struct {
 	subject string
 	orgID   string
 	agentID string
+	expires time.Time
 }
 
 func (c *agentClaims) Subject() string  { return c.subject }
@@ -26,6 +28,11 @@ func (c *agentClaims) OrgID() string    { return c.orgID }
 func (c *agentClaims) Groups() []string { return nil }
 func (c *agentClaims) IsAgent() bool    { return true }
 func (c *agentClaims) AgentID() string  { return c.agentID }
+
+// ExpiresAt is when the token that authenticated this agent stops being valid.
+// The Line hub closes the agent's socket then, so a connection never outlives
+// the credential that opened it.
+func (c *agentClaims) ExpiresAt() time.Time { return c.expires }
 
 // AgentPrincipal is implemented only by claims minted for a machine agent via
 // client-credentials auth (agentClaims). It exists so consumers can identify an
@@ -102,20 +109,21 @@ func (p *AgentTokenProvider) Authenticate(ctx context.Context, r *http.Request) 
 		span.SetStatus(codes.Error, "token verification failed")
 		return nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
-	parts := strings.SplitN(token.Subject, ":", 3)
-	if len(parts) != 3 || parts[0] != "agent" {
+	orgID, agentID, ok := ParseAgentClientID(token.Subject)
+	if !ok {
 		span.SetStatus(codes.Error, "not an agent token")
 		return nil, fmt.Errorf("%w: not an agent token", ErrUnauthorized)
 	}
 	span.SetAttributes(
 		attribute.String("auth.subject", token.Subject),
-		attribute.String("auth.org_id", parts[1]),
-		attribute.String("auth.agent_id", parts[2]),
+		attribute.String("auth.org_id", orgID),
+		attribute.String("auth.agent_id", agentID),
 	)
 	return &agentClaims{
 		subject: token.Subject,
-		orgID:   parts[1],
-		agentID: parts[2],
+		orgID:   orgID,
+		agentID: agentID,
+		expires: token.Expiry,
 	}, nil
 }
 
@@ -138,5 +146,5 @@ func isAgentToken(raw string) bool {
 	if json.Unmarshal(payload, &claims) != nil {
 		return false
 	}
-	return strings.HasPrefix(claims.Sub, "agent:")
+	return LooksLikeAgentClientID(claims.Sub)
 }

@@ -11,14 +11,18 @@ const (
 	pkgAuthn  = "github.com/ArmornetIO/axa/authn"
 	pkgAuthz  = "github.com/ArmornetIO/axa/authz"
 	pkgAccess = "github.com/ArmornetIO/axa/access"
+	pkgSecret = "github.com/ArmornetIO/axa/secrets"
 )
 
-// goList runs go list over patterns and returns one line per package, each
-// "<path> <space-separated field>".
-func goList(t *testing.T, field string, patterns ...string) map[string][]string {
+// goList runs go list over patterns in dir and returns one line per package,
+// each "<path> <space-separated field>". A nested module is only visible from
+// its own directory.
+func goList(t *testing.T, dir, field string, patterns ...string) map[string][]string {
 	t.Helper()
 	args := append([]string{"list", "-f", "{{.ImportPath}} {{join ." + field + " \" \"}}"}, patterns...)
-	out, err := exec.Command("go", args...).Output()
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go %s: %v", strings.Join(args, " "), err)
 	}
@@ -39,7 +43,7 @@ func TestLayering(t *testing.T) {
 		pkgAuthn + "/...": {pkgAuthz, pkgAccess},
 		pkgAuthz + "/...": {pkgAuthn, pkgAccess},
 	} {
-		for pkg, deps := range goList(t, "Deps", leaf) {
+		for pkg, deps := range goList(t, ".", "Deps", leaf) {
 			for _, d := range deps {
 				for _, b := range banned {
 					if within(d, b) {
@@ -50,11 +54,50 @@ func TestLayering(t *testing.T) {
 		}
 	}
 
-	for pkg, imports := range goList(t, "Imports", "./...") {
+	for pkg, imports := range goList(t, ".", "Imports", "./...") {
 		both := slices.ContainsFunc(imports, func(i string) bool { return within(i, pkgAuthn) }) &&
 			slices.ContainsFunc(imports, func(i string) bool { return within(i, pkgAuthz) })
 		if both && pkg != pkgAccess {
 			t.Errorf("%s imports both authn and authz; access is the only composition point", pkg)
+		}
+	}
+}
+
+// standard is go/build's rule: a standard package's first element has no dot.
+func standard(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return !strings.Contains(first, ".")
+}
+
+// TestMiddlewareIsStandardLibrary keeps axa/middleware importable by a static
+// file server (showcase/compose) that must not link the broker.
+func TestMiddlewareIsStandardLibrary(t *testing.T) {
+	for pkg, deps := range goList(t, "middleware", "Deps", "./...") {
+		for _, d := range deps {
+			if !standard(d) {
+				t.Errorf("%s depends on %s; middleware is standard library only", pkg, d)
+			}
+		}
+	}
+}
+
+// TestSecretsLayering keeps the secrets core standard-library only, so a host
+// links a cloud SDK only through the store module it chose, and keeps both
+// modules free of the broker's authn, authz and access.
+func TestSecretsLayering(t *testing.T) {
+	for _, dir := range []string{"secrets", "secrets/gcp"} {
+		for pkg, deps := range goList(t, dir, "Deps", "./...") {
+			for _, d := range deps {
+				for _, b := range []string{pkgAuthn, pkgAuthz, pkgAccess} {
+					if within(d, b) {
+						t.Errorf("%s depends on %s; secrets stands apart from the identity broker", pkg, d)
+					}
+				}
+				core := dir == "secrets"
+				if core && !standard(d) && !within(d, pkgSecret) {
+					t.Errorf("%s depends on %s; the secrets core is standard library only", pkg, d)
+				}
+			}
 		}
 	}
 }

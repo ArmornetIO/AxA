@@ -18,6 +18,7 @@ import (
 	dexstorage "github.com/ArmornetIO/axa/internal/dex/storage"
 	healthpkg "github.com/ArmornetIO/ota/health"
 	"github.com/coreos/go-oidc/v3/oidc"
+	"go.opentelemetry.io/otel/metric"
 )
 
 type Config struct {
@@ -62,6 +63,26 @@ type Config struct {
 	// upstream sign-in alone grants a code. Approvals are sealed with
 	// ConfigSealer; without one every device sign-in is refused.
 	DeviceApprover func(r *http.Request) string
+
+	// Workload decides whether an agent's org-IdP token signs in as the agent
+	// client it names. It is called once per exchange, failures
+	// included, so the host can audit every attempt. On a yes it returns the
+	// org's own cap (0 = none), applied under WorkloadTokenTTL. Nil = exchange
+	// off.
+	Workload func(ctx context.Context, a WorkloadAttempt) (orgCap time.Duration, err error)
+
+	// WorkloadTokenTTL caps an exchanged token's life, so disabling a workload
+	// in the org's IdP cuts its agent off within it. Must be > 0 and
+	// <= IDTokensValidFor when Workload is set.
+	WorkloadTokenTTL time.Duration
+
+	// MCP makes the broker the authorization server for MCP clients
+	// (mcpauth.go). The zero value leaves it off.
+	MCP MCPConfig
+
+	// Meter receives the workload exchange's metrics and Dex's own dex.auth.*
+	// ones, which are dead without it. Nil = noop.
+	Meter metric.Meter
 }
 
 func (c *Config) setDefaults() {
@@ -81,6 +102,10 @@ func (c *Config) validate() error {
 		return fmt.Errorf("dex: IDTokensValidFor (%v) must be >= RotateKeysAfter (%v) to avoid premature token expiry",
 			c.IDTokensValidFor, c.RotateKeysAfter)
 	}
+	if c.Workload != nil && (c.WorkloadTokenTTL <= 0 || c.WorkloadTokenTTL > c.IDTokensValidFor) {
+		return fmt.Errorf("dex: WorkloadTokenTTL (%v) must be > 0 and <= IDTokensValidFor (%v)",
+			c.WorkloadTokenTTL, c.IDTokensValidFor)
+	}
 	return nil
 }
 
@@ -97,15 +122,38 @@ func New(cfg Config) (*Server, error) {
 	}
 	httpclient.DialControl = cfg.DialControl
 	b := newBrokerShell()
+	var wraps []func(http.Handler) http.Handler
 	if cfg.DeviceApprover != nil {
-		b.wrap = deviceGate{
+		wraps = append(wraps, deviceGate{
 			approver: cfg.DeviceApprover,
 			sealer:   cfg.ConfigSealer,
 			secure:   strings.HasPrefix(cfg.IssuerURL, "https://"),
 			spa:      cfg.HostAuthUI,
 			now:      time.Now,
-		}.wrap
+		}.wrap)
 	}
+	if cfg.Workload != nil {
+		rec, err := newWorkloadRecorder(cfg.Meter)
+		if err != nil {
+			return nil, err
+		}
+		b.workload = &workloadExchange{
+			issuer: cfg.IssuerURL,
+			host:   cfg.Workload,
+			ttl:    cfg.WorkloadTokenTTL,
+			now:    time.Now,
+			rec:    rec,
+		}
+		wraps = append(wraps, b.workload.wrap)
+	}
+	if cfg.MCP.Resources != nil {
+		m, err := newMCPAuth(cfg, b)
+		if err != nil {
+			return nil, fmt.Errorf("dex: IssuerURL: %w", err)
+		}
+		wraps = append(wraps, m.wrap)
+	}
+	b.wrap = chain(wraps...)
 	return &Server{cfg: cfg, b: b}, nil
 }
 
@@ -117,6 +165,9 @@ func (s *Server) Start(ctx context.Context) error {
 	stor, err := newStorage(s.cfg.DatabaseURL, s.cfg.ConfigSealer, s.cfg.DeviceApprover != nil)
 	if err != nil {
 		return fmt.Errorf("dex: storage init: %w", err)
+	}
+	if s.cfg.MCP.Resources != nil {
+		stor = newMCPClients(stor, s.cfg.MCP.Resources, s.cfg.DialControl)
 	}
 
 	secrets := newSecretResolver()
@@ -130,6 +181,13 @@ func (s *Server) Start(ctx context.Context) error {
 
 	staticConns := buildStaticConnectors(ctx, secrets, s.cfg.Connectors)
 
+	// Without a policy Dex panics on every refresh grant. Rotation stays on
+	// (the flag disables it): public clients hold refresh tokens with no secret.
+	refreshPolicy, err := dexserver.NewRefreshTokenPolicy(slog.Default(), false, "", "", "")
+	if err != nil {
+		return fmt.Errorf("dex: refresh policy: %w", err)
+	}
+
 	srv, err := dexserver.NewServer(ctx, dexserver.Config{
 		Issuer:                  s.cfg.IssuerURL,
 		Storage:                 stor,
@@ -137,7 +195,9 @@ func (s *Server) Start(ctx context.Context) error {
 		Web:                     dexserver.WebConfig{HostAuthUI: s.cfg.HostAuthUI},
 		Logger:                  slog.Default(),
 		IDTokensValidFor:        s.cfg.IDTokensValidFor,
+		RefreshTokenPolicy:      refreshPolicy,
 		Signer:                  localSigner,
+		Meter:                   s.cfg.Meter,
 		EnableClientCredentials: true, // ARMORNET FORK: required for agent M2M auth
 		AllowNoConnectors:       true, // ARMORNET FORK: connectors are seeded dynamically after startup
 		SkipApprovalScreen:      true, // upstream IdP (GitHub/Auth0/etc.) handles user consent; Dex consent is redundant
@@ -149,7 +209,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("dex: server init: %w", err)
 	}
 
-	s.b.initialise(srv, stor, secrets)
+	s.b.initialise(srv, stor, secrets, localSigner)
 
 	for _, seeder := range s.cfg.Seeders {
 		slog.InfoContext(ctx, "dex: running startup seeder", "seeder", seeder.Name())

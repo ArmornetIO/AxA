@@ -116,6 +116,22 @@ CREATE TABLE IF NOT EXISTS magic_link (
 -- index entirely.
 CREATE INDEX IF NOT EXISTS idx_magic_link_prefix ON magic_link (prefix) WHERE consumed_at IS NULL;
 
+-- client_enrollments: a machine waiting for a person to approve its device
+-- code (package enroll).
+--
+-- id is sha256(device_code), so a leaked row cannot be polled for the secret.
+-- org_id is NULL until approval; that is the pending state. sealed holds the
+-- hostname and, once approved, the minted credentials, under the host's
+-- ConfigSealer. The row is deleted on pickup, and expired rows on the next insert.
+CREATE TABLE IF NOT EXISTS client_enrollments (
+    id         text NOT NULL PRIMARY KEY,
+    user_code  text NOT NULL UNIQUE,
+    org_id     text,                                       -- HOST: opaque to identity
+    sealed     bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
+
 -- personal_access_tokens: credentials a user issues for a CLI or an agent.
 --
 -- Only the argon2id hash is stored. `prefix` is the unhashed first characters of

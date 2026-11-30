@@ -2,10 +2,12 @@ package dex
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/ArmornetIO/axa"
 	dexserver "github.com/ArmornetIO/axa/internal/dex/server"
+	"github.com/ArmornetIO/axa/internal/dex/server/signer"
 	dexstorage "github.com/ArmornetIO/axa/internal/dex/storage"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -19,26 +21,51 @@ type broker struct {
 	stor       dexstorage.Storage
 	connectors *connectorStore
 	clients    *clientStore
-	// wrap, set from New before Start, is the device gate when one is configured.
+	// wrap, set from New before Start, applies the device gate and the
+	// workload exchange, each when configured.
 	wrap func(http.Handler) http.Handler
+	// workload is the exchange inside wrap; it can only verify and mint once
+	// initialise hands it the live connectors and Dex's signer.
+	workload *workloadExchange
 }
 
 func newBrokerShell() *broker { return &broker{} }
 
+// chain applies wraps outermost first; nil when there are none.
+func chain(wraps ...func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	if len(wraps) == 0 {
+		return nil
+	}
+	return func(h http.Handler) http.Handler {
+		for i := len(wraps) - 1; i >= 0; i-- {
+			h = wraps[i](h)
+		}
+		return h
+	}
+}
+
 // initialise wires the live Dex server into the broker shell. Called by
-// Server.Start() after storage and the Dex server are confirmed healthy.
-func (b *broker) initialise(srv *dexserver.Server, stor dexstorage.Storage, secrets SecretResolver) {
+// Server.Start() after storage and the Dex server are confirmed healthy. sig is
+// the signer Dex was given, so a token the broker mints itself verifies against
+// Dex's JWKS.
+func (b *broker) initialise(srv *dexserver.Server, stor dexstorage.Storage, secrets SecretResolver, sig signer.Signer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dexSrv = srv
+	b.stor = stor
+	b.connectors = &connectorStore{storage: stor, secrets: secrets}
+	b.clients = &clientStore{storage: stor}
+	if b.workload != nil {
+		v := newUpstreamVerifier(b.connectors, strings.HasPrefix(b.workload.issuer, "https://"))
+		v.rec = b.workload.rec // without this the production verifier records nothing
+		b.workload.verify = v.Verify
+		b.workload.signer = sig
+	}
 	var h http.Handler = srv
 	if b.wrap != nil {
 		h = b.wrap(h)
 	}
 	b.handler = otelhttp.NewHandler(h, "dex")
-	b.dexSrv = srv
-	b.stor = stor
-	b.connectors = &connectorStore{storage: stor, secrets: secrets}
-	b.clients = &clientStore{storage: stor}
 }
 
 // Handler mounts as r.Any("/dex/*path", gin.WrapH(broker.Handler())).

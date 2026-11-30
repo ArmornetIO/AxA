@@ -80,6 +80,10 @@ type Handlers struct {
 	Invites          authn.InviteStore
 	DomainAllowlist  authn.DomainAllowlistStore
 
+	// ExchangeConnectorID names the one connector whose tokens POST /exchange
+	// trades for a session (a CI job's OIDC token). Empty leaves the route out.
+	ExchangeConnectorID string
+
 	IssuerURL   string // base URL of the issuer (e.g. http://127.0.0.1:5556/dex)
 	ClientID    string // OIDC client registered with the issuer for this flow
 	RedirectURI string // exact callback URI registered with the issuer
@@ -196,6 +200,9 @@ func (h *Handlers) Routes() []Route {
 		// Accepting an invite is this round trip: the callback redeems it with
 		// the email the provider just verified, which is never stored for later.
 		{http.MethodPost, "/invite-authorize", "handleInviteAuthorize", h.handleInviteAuthorize, inviteAuthorizeRequest{}, ok(object), nil},
+		// An invite bound to a subject rather than an email has nothing for a
+		// provider to verify, so its user, already signed in, accepts it here.
+		{http.MethodPost, "/invites/accept", "handleAcceptInvite", h.handleAcceptInvite, acceptInviteRequest{}, ok(object), g(csrf, session)},
 		{http.MethodPost, "/callback", "handleCallback", h.handleCallback, callbackRequest{},
 			[]Response{{http.StatusOK, object}, {http.StatusAccepted, object}}, g(csrf)},
 		{http.MethodGet, "/session", "handleGetSession", h.handleGetSession, nil, ok(object), nil},
@@ -203,6 +210,10 @@ func (h *Handlers) Routes() []Route {
 		{http.MethodPost, "/logout", "handleLogout", h.handleLogout, nil, noContent, g(csrf)},
 		// No CSRF guard — back-channel requests come from the issuer, not a browser.
 		{http.MethodPost, "/backchannel-logout", "handleBackchannelLogout", h.handleBackchannelLogout, nil, ok(nil), nil},
+	}
+	if h.ExchangeConnectorID != "" {
+		rows = append(rows, row{http.MethodPost, "/exchange", "handleTokenExchange", h.handleTokenExchange, exchangeRequest{},
+			[]Response{{http.StatusOK, object}, {http.StatusAccepted, object}}, g(csrf)})
 	}
 	if h.MFA.TOTP || h.MFA.WebAuthn {
 		rows = append(rows, row{http.MethodGet, "/mfa/status", "handleMFAStatus", h.handleMFAStatus, nil, ok(object), g(session)})
@@ -282,12 +293,12 @@ type sessionKey struct{}
 func (h *Handlers) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := r.Cookie(h.cookies().Session); err != nil {
-			writeError(w, http.StatusUnauthorized, "authentication required")
+			handleError(w, r, errAuthenticationRequired)
 			return
 		}
 		sess, ok := h.SessionFrom(r)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "session expired")
+			handleError(w, r, errSessionExpired)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess)))
@@ -316,14 +327,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-type errorResponse struct {
-	Error string `json:"error"`
-}
-
-func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, errorResponse{Error: msg})
 }
 
 func g(guards ...func(http.Handler) http.Handler) []func(http.Handler) http.Handler { return guards }

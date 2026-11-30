@@ -105,7 +105,7 @@ func (g deviceGate) approved(r *http.Request) (string, bool) {
 }
 
 func (g deviceGate) cookie(path, value string, maxAge int) *http.Cookie {
-	return &http.Cookie{
+	return &http.Cookie{ // #nosec G124 -- HttpOnly; Secure whenever the issuer is https; Lax so the device-login redirect carries it
 		Name:     approvalCookie,
 		Value:    value,
 		Path:     path,

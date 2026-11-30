@@ -155,18 +155,32 @@ func marshalConnectorConfig(ctx context.Context, cfg axa.ConnectorConfig, secret
 
 // dexOIDCConfig mirrors the JSON shape Dex's oidc connector expects.
 type dexOIDCConfig struct {
-	Issuer             string   `json:"issuer"`
-	ClientID           string   `json:"clientID"`
-	ClientSecret       string   `json:"clientSecret"`
-	Scopes             []string `json:"scopes,omitempty"`
-	RedirectURI        string   `json:"redirectURI,omitempty"`
-	InsecureSkipVerify bool     `json:"insecureSkipVerify,omitempty"`
+	Issuer               string          `json:"issuer"`
+	ClientID             string          `json:"clientID"`
+	ClientSecret         string          `json:"clientSecret"`
+	Scopes               []string        `json:"scopes,omitempty"`
+	RedirectURI          string          `json:"redirectURI,omitempty"`
+	InsecureSkipVerify   bool            `json:"insecureSkipVerify,omitempty"`
+	UserNameKey          string          `json:"userNameKey,omitempty"`
+	InsecureEnableGroups bool            `json:"insecureEnableGroups,omitempty"`
+	AllowedGroups        []string        `json:"allowedGroups,omitempty"`
+	OverrideClaimMapping bool            `json:"overrideClaimMapping,omitempty"`
+	ClaimMapping         dexClaimMapping `json:"claimMapping,omitzero"`
 }
 
+type dexClaimMapping struct {
+	GroupsKey string `json:"groups,omitempty"`
+}
+
+// marshalOIDC resolves no secret for a connector without one: a connector that
+// only verifies tokens handed to it (token exchange) never runs a code flow.
 func marshalOIDC(ctx context.Context, c axa.OIDCConnectorConfig, s SecretResolver) ([]byte, error) {
-	secret, err := s.Resolve(ctx, c.ClientSecret)
-	if err != nil {
-		return nil, fmt.Errorf("oidc clientSecret: %w", err)
+	var secret string
+	if c.ClientSecret != (axa.SecretRef{}) {
+		var err error
+		if secret, err = s.Resolve(ctx, c.ClientSecret); err != nil {
+			return nil, fmt.Errorf("oidc clientSecret: %w", err)
+		}
 	}
 	// #nosec G117 -- Dex's own connector schema: the secret must ride the connector config
 	return json.Marshal(dexOIDCConfig{
@@ -176,6 +190,15 @@ func marshalOIDC(ctx context.Context, c axa.OIDCConnectorConfig, s SecretResolve
 		Scopes:             c.Scopes,
 		RedirectURI:        c.RedirectURI,
 		InsecureSkipVerify: c.InsecureSkipVerify,
+		UserNameKey:        c.UserNameKey,
+		// Dex reads groups only when told to, and an allowlist over no groups
+		// would refuse everyone, so either field turns groups on.
+		InsecureEnableGroups: c.GroupsKey != "" || len(c.AllowedGroups) > 0,
+		AllowedGroups:        c.AllowedGroups,
+		// Without the override a "groups" claim the token carries beats the
+		// configured one, letting the issuer's other fields stand in for it.
+		OverrideClaimMapping: c.GroupsKey != "",
+		ClaimMapping:         dexClaimMapping{GroupsKey: c.GroupsKey},
 	})
 }
 
