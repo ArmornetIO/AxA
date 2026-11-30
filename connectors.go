@@ -54,6 +54,16 @@ type OIDCConnectorConfig struct {
 	RedirectURI string
 	// InsecureSkipVerify: never in production.
 	InsecureSkipVerify bool
+	// UserNameKey names the claim read as the display name, "name" when empty.
+	UserNameKey string
+	// GroupsKey names the claim read as groups, and when set it is the only
+	// one: a "groups" claim the token also carries is ignored. A string claim
+	// is one group.
+	GroupsKey string
+	// AllowedGroups, when set, admits only identities holding one of them.
+	// Check an immutable claim (an id), never a name a rename hands to someone
+	// else.
+	AllowedGroups []string
 }
 
 func (OIDCConnectorConfig) connectorType() string { return "oidc" }

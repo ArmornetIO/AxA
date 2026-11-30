@@ -80,6 +80,10 @@ func (d stubDex) Exchange(context.Context, string, string) (*TokenSet, error) {
 	return &TokenSet{IDToken: "t", Expiry: time.Now().Add(time.Hour)}, nil
 }
 
+func (d stubDex) TokenExchange(context.Context, string, string) (*TokenSet, error) {
+	return &TokenSet{IDToken: "t", Expiry: time.Now().Add(time.Hour)}, nil
+}
+
 func (d stubDex) ValidateIDToken(context.Context, string) (*IDTokenClaims, error) {
 	c := d.claims
 	return &c, nil
@@ -122,4 +126,13 @@ func (s *stubUsers) ResolveOrgScope(context.Context, string) (authn.OrgScope, er
 func (s *stubUsers) LinkOrgUser(_ context.Context, orgID, _, _ string) error {
 	s.linked = append(s.linked, orgID)
 	return nil
+}
+
+func (s *stubUsers) GetOrgRole(_ context.Context, _, orgID string) (string, error) {
+	for _, m := range s.memberships {
+		if m.OrgID == orgID {
+			return m.Role, nil
+		}
+	}
+	return "", authn.ErrNoMembership
 }

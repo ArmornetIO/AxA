@@ -20,6 +20,6 @@ jobs:
           go-version-file: go.mod
       # Each module has its own go.mod, so one `./...` never reaches the rest.
       - run: |
-          for m in . authn authz ginauthz examples/gin-basic; do
+          for m in . authn authz ginauthz middleware secrets secrets/gcp examples/gin-basic examples/secrets; do
             (cd "$m" && go vet ./... && go test -race -count=1 ./...)
           done

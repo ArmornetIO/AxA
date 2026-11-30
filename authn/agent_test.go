@@ -2,6 +2,10 @@ package authn
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,7 +13,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/stretchr/testify/require"
 )
 
@@ -161,4 +167,41 @@ func TestAgentClaims_Interface(t *testing.T) {
 	require.Equal(t, "agent:org-x:uuid-y", c.Subject())
 	require.Equal(t, "org-x", c.OrgID())
 	require.Empty(t, c.Groups())
+}
+
+// signedAgentToken is an RS256 JWT for sub, valid until exp, and the verifier
+// that accepts it, so a test drives Authenticate through real verification.
+func signedAgentToken(t *testing.T, sub string, exp time.Time) (string, *oidc.IDTokenVerifier) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	const issuer = "https://dex.test"
+	payload, err := json.Marshal(map[string]any{
+		"iss": issuer, "sub": sub, "aud": "agent-client",
+		"iat": time.Now().Unix(), "exp": exp.Unix(),
+	})
+	require.NoError(t, err)
+	signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) +
+		"." + base64.RawURLEncoding.EncodeToString(payload)
+	digest := sha256.Sum256([]byte(signing))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	require.NoError(t, err)
+	verifier := oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}},
+		&oidc.Config{SkipClientIDCheck: true})
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig), verifier
+}
+
+// The hub closes an agent's socket when the token that opened it expires, so
+// the claims have to carry the token's exp rather than drop it.
+func TestAgentClaims_ExpiresAt(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	tok, verifier := signedAgentToken(t, "agent:org-x:uuid-y", exp)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+
+	claims, err := NewAgentTokenProviderFromVerifier(verifier).Authenticate(context.Background(), r)
+	require.NoError(t, err)
+	e, ok := claims.(interface{ ExpiresAt() time.Time })
+	require.True(t, ok, "agent claims do not expose ExpiresAt")
+	require.True(t, e.ExpiresAt().Equal(exp), "ExpiresAt = %v, want the token's exp %v", e.ExpiresAt(), exp)
 }

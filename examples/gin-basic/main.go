@@ -1,4 +1,4 @@
-// gin-basic puts a Gin API behind identity's browser sign-in: Dex, axa/web
+// gin-basic puts a Gin API behind AxA's browser sign-in: Dex, axa/web
 // and the API in one process, with Dex's mock connector as the IdP.
 package main
 
@@ -46,7 +46,7 @@ func main() {
 }
 
 func run(ctx context.Context, stop context.CancelFunc) error {
-	dsn := env("DATABASE_URL", "postgres://postgres:identity@localhost:5433/identity?sslmode=disable")
+	dsn := env("DATABASE_URL", "postgres://postgres:axa@localhost:5433/axa?sslmode=disable")
 	// Port 8081, so it runs beside an armornet dev server on 8080.
 	base := env("BASE_URL", "http://localhost:8081")
 	issuer := base + "/dex"
@@ -57,7 +57,7 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 	}
 	defer db.Close()
 
-	// Identity never migrates on its own; the host applies the reference DDL.
+	// AxA never migrates on its own; the host applies the reference DDL.
 	// Every statement is idempotent, so running it on each start is fine here.
 	for _, ddl := range []string{pgstore.Schema(), dex.Schema()} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
@@ -85,7 +85,7 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 	}
 	go func() {
 		if err := svc.Start(ctx); err != nil {
-			slog.Error("identity service stopped", "err", err)
+			slog.Error("axa service stopped", "err", err)
 			stop()
 		}
 	}()

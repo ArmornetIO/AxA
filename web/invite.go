@@ -3,7 +3,9 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -14,34 +16,19 @@ import (
 	"github.com/ArmornetIO/axa/authn"
 )
 
-var (
-	ErrInviteRevoked        = errors.New("invite has been revoked")
-	ErrInviteExpired        = errors.New("invite has expired")
-	ErrInviteAlreadyUsed    = errors.New("invite has already been used")
-	ErrInviteEmailMismatch  = errors.New("invite is for a different email address")
-	ErrInviteDomainMismatch = errors.New("invite is not valid for your email domain")
-	ErrNotMember            = errors.New("not a member of this org")
-)
-
-// RedeemInvite links userID to the invite's org and returns it; fails with the
-// sentinels above or authn.ErrNoInvite. A domain invite needs emailVerified:
+// RedeemInvite links userID to the invite's org and returns it; a refusal is
+// an invite Error. A domain invite needs emailVerified:
 // unlike a user invite it is not a secret handed to one person.
 func RedeemInvite(ctx context.Context, invites authn.InviteStore, users authn.UserStore, email string, emailVerified bool, userID, inviteID string) (string, error) {
 	inv, err := invites.ByID(ctx, inviteID)
 	if err != nil {
+		return "", noInvite(err)
+	}
+	if err := usable(inv); err != nil {
 		return "", err
-	}
-	if inv.RevokedAt != nil {
-		return "", ErrInviteRevoked
-	}
-	if time.Now().After(inv.ExpiresAt) {
-		return "", ErrInviteExpired
 	}
 	switch inv.Kind {
 	case "user":
-		if inv.AcceptedAt != nil {
-			return "", ErrInviteAlreadyUsed
-		}
 		if !strings.EqualFold(email, inv.Binding) {
 			return "", ErrInviteEmailMismatch
 		}
@@ -147,4 +134,83 @@ func SignupDomainAllowed(allowed []string, email string) bool {
 		}
 	}
 	return false
+}
+
+type acceptInviteRequest struct {
+	Token string `json:"token"`
+}
+
+type acceptInviteResponse struct {
+	OrgID string `json:"org_id"`
+}
+
+// AcceptInvite links the signed-in subject to the org of the invite token
+// names, and returns it. Only a user invite bound to that subject: an email
+// binding is proved by the provider at sign-in, which this call has no part in.
+func AcceptInvite(ctx context.Context, invites authn.InviteStore, users authn.UserStore, subject, token string) (string, error) {
+	inv, err := invites.ByToken(ctx, token)
+	if err != nil {
+		return "", noInvite(err)
+	}
+	if err := usable(inv); err != nil {
+		return "", err
+	}
+	// An address is never accepted here, even by a subject spelled like one.
+	if inv.Kind != authn.InviteKindUser || strings.Contains(inv.Binding, "@") || inv.Binding != subject {
+		return "", ErrInviteSubjectMismatch
+	}
+	userID, err := users.UpsertUser(ctx, authn.UserRecord{Subject: subject})
+	if err != nil {
+		return "", fmt.Errorf("upsert user: %w", err)
+	}
+	if err := users.LinkOrgUser(ctx, inv.OrgID, userID, inv.Role); err != nil {
+		return "", fmt.Errorf("link org user: %w", err)
+	}
+	if err := invites.MarkAccepted(ctx, inv.ID, userID); err != nil {
+		slog.WarnContext(ctx, "mark invite accepted", "err", err, "invite_id", inv.ID)
+	}
+	return inv.OrgID, nil
+}
+
+// noInvite tells a missing invite from a store that failed.
+func noInvite(err error) error {
+	if errors.Is(err, authn.ErrNoInvite) {
+		return errInviteNotFound
+	}
+	return fmt.Errorf("read invite: %w", err)
+}
+
+// usable refuses an invite nobody may redeem any more. A domain invite is
+// never used up: it admits everyone at the domain.
+func usable(inv authn.Invite) error {
+	switch {
+	case inv.RevokedAt != nil:
+		return ErrInviteRevoked
+	case time.Now().After(inv.ExpiresAt):
+		return ErrInviteExpired
+	case inv.Kind == authn.InviteKindUser && inv.AcceptedAt != nil:
+		return ErrInviteAlreadyUsed
+	}
+	return nil
+}
+
+// handleAcceptInvite joins the signed-in user to the org of an invite bound to
+// their subject. The session stays where it is; entering the org is a sign-in
+// to it, as any workspace switch is.
+func (h *Handlers) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
+	if h.Invites == nil {
+		handleError(w, r, errInvitesNotConfigured)
+		return
+	}
+	var req acceptInviteRequest
+	if err := readJSON(r, &req); err != nil || req.Token == "" {
+		handleError(w, r, errInvalidRequest)
+		return
+	}
+	orgID, err := AcceptInvite(r.Context(), h.Invites, h.Users, sessionOf(r).Subject, req.Token)
+	if err != nil {
+		handleError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, acceptInviteResponse{OrgID: orgID})
 }

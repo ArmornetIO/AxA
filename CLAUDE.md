@@ -26,8 +26,8 @@ package globals.
 
 ## Testing
 
-- `.`, `authn`, `authz`, `ginauthz` and `examples/gin-basic` each have their
-  own `go.mod`: test each separately. A new nested module needs a `replace` in
+- `.`, `authn`, `authz`, `ginauthz`, `middleware`, `secrets`, `secrets/gcp`, `examples/gin-basic`
+  and `examples/secrets` each have their own `go.mod`: test each separately. A new nested module needs a `replace` in
   this `go.mod` and `examples/gin-basic`'s, and a line in CI, or its tests
   silently stop running.
 - The LDAP connector tests need `DEX_LDAP_HOST` and skip without it.

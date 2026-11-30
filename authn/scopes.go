@@ -62,6 +62,9 @@ var KnownScopes = []string{
 	// connectors, the domain allowlist and membership are a signed-in person's.
 	"org:read",
 	"members:read",
+	// An MCP endpoint's tools, which may act through the org's agents, so it
+	// is not a read scope.
+	"mcp:use",
 }
 
 // IsKnownScope reports whether s is a recognized PAT scope.

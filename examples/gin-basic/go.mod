@@ -3,8 +3,8 @@ module github.com/ArmornetIO/axa/examples/gin-basic
 go 1.27.4
 
 require (
-	github.com/ArmornetIO/axa v0.0.2
-	github.com/ArmornetIO/axa/authn v0.0.2
+	github.com/ArmornetIO/axa v0.0.3
+	github.com/ArmornetIO/axa/authn v0.0.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/lib/pq v1.12.3
 )
@@ -16,7 +16,7 @@ require (
 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
 	dario.cat/mergo v1.0.1 // indirect
 	entgo.io/ent v0.14.5 // indirect
-	github.com/ArmornetIO/axa/authz v0.0.2 // indirect
+	github.com/ArmornetIO/axa/authz v0.0.3 // indirect
 	github.com/ArmornetIO/ota v0.0.1 // indirect
 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
 	github.com/IBM/pgxpoolprometheus v1.1.3 // indirect
@@ -137,15 +137,15 @@ require (
 	go.uber.org/mock v0.6.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.22.0 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	gonum.org/v1/gonum v0.17.0 // indirect
 	google.golang.org/api v0.283.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc // indirect
@@ -160,3 +160,7 @@ replace github.com/ArmornetIO/axa => ../..
 replace github.com/ArmornetIO/axa/authn => ../../authn
 
 replace github.com/ArmornetIO/axa/authz => ../../authz
+
+replace github.com/ArmornetIO/axa/secrets => ../../secrets
+
+replace github.com/ArmornetIO/axa/secrets/gcp => ../../secrets/gcp
