@@ -20,12 +20,16 @@ type agentClaims struct {
 	subject string
 	orgID   string
 	agentID string
+	groups  []string
 	expires time.Time
 }
 
-func (c *agentClaims) Subject() string  { return c.subject }
-func (c *agentClaims) OrgID() string    { return c.orgID }
-func (c *agentClaims) Groups() []string { return nil }
+func (c *agentClaims) Subject() string { return c.subject }
+func (c *agentClaims) OrgID() string   { return c.orgID }
+
+// Groups are the ones the issuer's host chose to carry from the agent's own
+// IdP at a token exchange; a client_credentials token has none.
+func (c *agentClaims) Groups() []string { return c.groups }
 func (c *agentClaims) IsAgent() bool    { return true }
 func (c *agentClaims) AgentID() string  { return c.agentID }
 
@@ -114,6 +118,12 @@ func (p *AgentTokenProvider) Authenticate(ctx context.Context, r *http.Request) 
 		span.SetStatus(codes.Error, "not an agent token")
 		return nil, fmt.Errorf("%w: not an agent token", ErrUnauthorized)
 	}
+	// The signature covers the claim, and a groups claim of any other shape is
+	// no groups: the subject alone already names the agent.
+	var extra struct {
+		Groups []string `json:"groups"`
+	}
+	_ = token.Claims(&extra)
 	span.SetAttributes(
 		attribute.String("auth.subject", token.Subject),
 		attribute.String("auth.org_id", orgID),
@@ -123,6 +133,7 @@ func (p *AgentTokenProvider) Authenticate(ctx context.Context, r *http.Request) 
 		subject: token.Subject,
 		orgID:   orgID,
 		agentID: agentID,
+		groups:  extra.Groups,
 		expires: token.Expiry,
 	}, nil
 }

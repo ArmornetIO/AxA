@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log/slog"
 	"mime"
@@ -31,6 +32,13 @@ type WorkloadAttempt struct {
 	Subject  string
 	Audience []string
 	Expiry   time.Time
+	// Groups is the upstream token's groups claim, verified with the rest. It
+	// is the org's own wording, so it reaches a token only through
+	// Config.WorkloadGroups.
+	Groups []string
+	// Email is the upstream token's email claim, set only when the IdP marks
+	// it verified. Some directories know a workload by it, not by Subject.
+	Email string
 	// Err is set when the upstream token did not verify; the host still
 	// records the attempt and must refuse it.
 	Err error
@@ -45,12 +53,15 @@ type agentTokenClaims struct {
 	Audience string `json:"aud"`
 	Expiry   int64  `json:"exp"`
 	IssuedAt int64  `json:"iat"`
+	// Groups is absent from a client_credentials token: only an exchange has
+	// an upstream to take them from.
+	Groups []string `json:"groups,omitempty"`
 }
 
 // mintAgentToken signs clientID's agent token, expiring at now+ttl or
 // notAfter, whichever is first, so it never outlives the token it was
 // exchanged for.
-func mintAgentToken(ctx context.Context, s signer.Signer, issuer, clientID string, now, notAfter time.Time, ttl time.Duration) (string, time.Time, error) {
+func mintAgentToken(ctx context.Context, s signer.Signer, issuer, clientID string, groups []string, now, notAfter time.Time, ttl time.Duration) (string, time.Time, error) {
 	exp := now.Add(ttl)
 	if notAfter.Before(exp) {
 		exp = notAfter
@@ -61,6 +72,7 @@ func mintAgentToken(ctx context.Context, s signer.Signer, issuer, clientID strin
 		Audience: clientID,
 		Expiry:   exp.Unix(),
 		IssuedAt: now.Unix(),
+		Groups:   groups,
 	})
 	if err != nil {
 		return "", exp, fmt.Errorf("marshal claims: %w", err)
@@ -98,9 +110,11 @@ var (
 type workloadExchange struct {
 	issuer string
 	host   func(context.Context, WorkloadAttempt) (time.Duration, error)
+	groups func(context.Context, WorkloadAttempt) ([]string, error)
 	ttl    time.Duration
 	now    func() time.Time
 	rec    workloadRecorder
+	tracer trace.Tracer
 	// verify and signer exist only once Dex has started; initialise sets them
 	// before the wrapped handler is reachable.
 	verify func(ctx context.Context, connectorID, raw string) (WorkloadAttempt, error)
@@ -165,7 +179,7 @@ func take(r *http.Request) (url.Values, bool, error) {
 }
 
 func (x *workloadExchange) exchange(w http.ResponseWriter, r *http.Request, form url.Values, formErr error) {
-	ctx, span := workloadTracer().Start(r.Context(), spanExchange)
+	ctx, span := x.tracer.Start(r.Context(), spanExchange)
 	defer span.End()
 	deny := func(reason string) {
 		span.SetAttributes(attribute.String("workload.outcome", "deny"), attribute.String("workload.reason", reason))
@@ -199,7 +213,15 @@ func (x *workloadExchange) exchange(w http.ResponseWriter, r *http.Request, form
 	if a.Expiry.Before(now.Add(ttl)) {
 		by = boundByUpstream
 	}
-	token, exp, err := mintAgentToken(ctx, x.signer, x.issuer, a.ClientID, now, a.Expiry, ttl)
+	var groups []string
+	if x.groups != nil {
+		if groups, err = x.groups(ctx, a); err != nil {
+			slog.WarnContext(ctx, "dex: workload groups not resolved", "client_id", a.ClientID, "err", err)
+			deny("groups")
+			return
+		}
+	}
+	token, exp, err := mintAgentToken(ctx, x.signer, x.issuer, a.ClientID, groups, now, a.Expiry, ttl)
 	if err != nil {
 		slog.ErrorContext(ctx, "dex: workload token not signed", "client_id", a.ClientID, "err", err)
 		span.SetStatus(codes.Error, "sign")
@@ -245,7 +267,7 @@ func (x *workloadExchange) attempt(ctx context.Context, form url.Values) Workloa
 
 	// The verifier records verify_duration itself; recording it here too
 	// counted every attempt twice.
-	vctx, span := workloadTracer().Start(ctx, spanVerify)
+	vctx, span := x.tracer.Start(ctx, spanVerify)
 	a, err := x.verify(vctx, refused.ConnectorID, raw)
 	if err == nil {
 		err = a.Err

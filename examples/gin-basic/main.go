@@ -130,8 +130,8 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 
 	api := r.Group("/api", requireSession(auth))
 	api.GET("/hello", func(c *gin.Context) {
-		sess := c.MustGet("session").(authn.SessionRecord)
-		c.JSON(http.StatusOK, gin.H{"hello": sess.Subject, "org_id": sess.OrgID})
+		who := session(c)
+		c.JSON(http.StatusOK, gin.H{"hello": who.Subject, "org_id": who.OrgID})
 	})
 
 	// ADDR differs from BASE_URL's port only behind a proxy — the custom-login
@@ -183,9 +183,16 @@ func requireSession(auth *web.Handlers) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "sign in first"})
 			return
 		}
-		c.Set("session", sess)
+		c.Set(sessionKey, sess)
 		c.Next()
 	}
+}
+
+const sessionKey = "axa.session"
+
+// session is the caller requireSession admitted. Only handlers behind it may ask.
+func session(c *gin.Context) authn.SessionRecord {
+	return c.MustGet(sessionKey).(authn.SessionRecord)
 }
 
 func ensureOrg(ctx context.Context, orgs *pgstore.OrgStore) error {

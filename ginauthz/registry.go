@@ -142,6 +142,9 @@ func Quota(q string) Option { return func(sp *spec) { sp.rule.Quota = q } }
 // may call the route; that is still the rule's job.
 func Tier(t string) Option { return func(sp *spec) { sp.rule.Tier = t } }
 
+// Grant declares a route part of something an org must hold a grant for.
+func Grant(g string) Option { return func(sp *spec) { sp.rule.Grant = g } }
+
 func (b *Builder) add(method, pattern string, s spec) *Builder {
 	k := key(method, pattern)
 	if _, exists := b.rules[k]; exists {

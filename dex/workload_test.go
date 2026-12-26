@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -122,7 +123,7 @@ func TestMintAgentToken_MatchesClientCredentials(t *testing.T) {
 		"notAfter equal": {notAfter: now.Add(ttl), wantExp: now.Add(ttl)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			raw, exp, err := mintAgentToken(ctx, sig, testIssuer, clientID, now, tc.notAfter, ttl)
+			raw, exp, err := mintAgentToken(ctx, sig, testIssuer, clientID, nil, now, tc.notAfter, ttl)
 			if err != nil {
 				t.Fatalf("mintAgentToken: %v", err)
 			}
@@ -205,4 +206,78 @@ func jsonOf(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// The upstream groups are an org's own strings and the host's mapper turns
+// carried groups into relations, so a token carries exactly what the host's
+// hook returned: nothing with no hook, never the upstream list as it came.
+func TestWorkloadExchange_CarriesOnlyHostChosenGroups(t *testing.T) {
+	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := signer.NewMockSigner(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := []string{"reports-readers", "armornet:platform:god_admin"}
+
+	for name, tc := range map[string]struct {
+		hook func(context.Context, WorkloadAttempt) ([]string, error)
+		want []any
+		code int
+	}{
+		"no hook carries none": {nil, nil, http.StatusOK},
+		// A token without its groups would work and quietly grant less.
+		"hook error refuses": {func(context.Context, WorkloadAttempt) ([]string, error) {
+			return nil, errors.New("directory down")
+		}, nil, http.StatusBadRequest},
+		"hook filters": {func(_ context.Context, a WorkloadAttempt) ([]string, error) {
+			if !slices.Equal(a.Groups, upstream) {
+				t.Errorf("hook saw %v, want the verified upstream groups %v", a.Groups, upstream)
+			}
+			return []string{"idp:" + a.Groups[0]}, nil
+		}, []any{"idp:reports-readers"}, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := &workloadExchange{
+				issuer: testIssuer, ttl: time.Hour, now: func() time.Time { return now }, rec: noopRecorder{}, signer: sig,
+				tracer: workloadTracer(DefaultMetricPrefix),
+				verify: func(_ context.Context, connectorID, _ string) (WorkloadAttempt, error) {
+					return WorkloadAttempt{Subject: "workload-7", Expiry: now.Add(time.Hour), Groups: upstream}, nil
+				},
+				host:   func(context.Context, WorkloadAttempt) (time.Duration, error) { return 0, nil },
+				groups: tc.hook,
+			}
+			req := httptest.NewRequest(http.MethodPost, "https://api.example.com/dex/token", strings.NewReader(baseForm().Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			x.wrap(http.NotFoundHandler()).ServeHTTP(w, req)
+			if w.Code != tc.code {
+				t.Fatalf("exchange: %d %s, want %d", w.Code, w.Body, tc.code)
+			}
+			if tc.code != http.StatusOK {
+				return
+			}
+			var body struct {
+				AccessToken string `json:"access_token"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			payload, err := base64.RawURLEncoding.DecodeString(strings.Split(body.AccessToken, ".")[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(payload, &got); err != nil {
+				t.Fatal(err)
+			}
+			groups, _ := got["groups"].([]any)
+			if !slices.Equal(groups, tc.want) {
+				t.Errorf("groups claim = %v, want %v", got["groups"], tc.want)
+			}
+		})
+	}
 }

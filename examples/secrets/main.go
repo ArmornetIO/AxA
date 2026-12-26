@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/ArmornetIO/axa/secrets"
-	"github.com/ArmornetIO/axa/secrets/gcp"
+	"github.com/ArmornetIO/axa/secrets/google/gcp"
 )
 
 func main() {
@@ -49,10 +49,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	grants, err := newGrants(subject, name)
+	if err != nil {
+		return err
+	}
 	broker, err := secrets.New(secrets.Config{
 		Stores:   map[string]secrets.Store{"gcp": store},
 		Mappings: map[string]secrets.Mapping{name: {Store: "gcp", Location: location}},
-		Grants:   secrets.NewGrantTable(secrets.Grant{Subject: subject, Secret: name}),
+		Grants:   grants,
 		Recorder: logRecorder{slog.New(slog.NewJSONHandler(os.Stderr, nil))},
 	})
 	if err != nil {
@@ -70,6 +74,15 @@ func run(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// newGrants is the one grant in this process, or with POLICY_URL set, a policy
+// service asked on every read (secrets.DecideHandler is its other half).
+func newGrants(subject, name string) (secrets.Grants, error) {
+	if u := os.Getenv("POLICY_URL"); u != "" {
+		return secrets.NewRemoteGrants(secrets.RemoteConfig{URL: u, TokenFile: os.Getenv("POLICY_TOKEN_FILE")})
+	}
+	return secrets.NewGrantTable(secrets.Grant{Subject: subject, Secret: name}), nil
 }
 
 // newVerifier proves callers by Kubernetes TokenReview inside a pod, or by one

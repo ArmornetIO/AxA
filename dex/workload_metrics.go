@@ -3,6 +3,7 @@ package dex
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -15,12 +16,17 @@ import (
 // verifier adds jwt.alg and workload.verify_reason to the span it finds in its
 // context rather than opening its own.
 const (
-	tracerName   = "armornet/identity"
 	spanExchange = "dex.workload.exchange"
 	spanVerify   = "dex.workload.verify"
 )
 
-func workloadTracer() trace.Tracer { return otel.Tracer(tracerName) }
+// DefaultMetricPrefix names the workload metrics and tracer when Config sets
+// none.
+const DefaultMetricPrefix = "axa.identity"
+
+func workloadTracer(prefix string) trace.Tracer {
+	return otel.Tracer(strings.ReplaceAll(prefix, ".", "/"))
+}
 
 // Every label below is a closed set: no metric may carry an org, client,
 // connector, subject, audience, issuer, kid or token, so the
@@ -101,7 +107,7 @@ type otelRecorder struct {
 	tokenLifetime  metric.Float64Histogram
 }
 
-func newWorkloadRecorder(m metric.Meter) (workloadRecorder, error) {
+func newWorkloadRecorder(m metric.Meter, prefix string) (workloadRecorder, error) {
 	if m == nil {
 		return noopRecorder{}, nil
 	}
@@ -109,19 +115,19 @@ func newWorkloadRecorder(m metric.Meter) (workloadRecorder, error) {
 		r   otelRecorder
 		err error
 	)
-	if r.verifyDuration, err = m.Float64Histogram("armornet.identity.workload.verify_duration",
+	if r.verifyDuration, err = m.Float64Histogram(prefix+".workload.verify_duration",
 		metric.WithUnit("s"), metric.WithDescription("Time to verify an org IdP token in a workload exchange")); err != nil {
 		return nil, fmt.Errorf("dex: workload metrics: %w", err)
 	}
-	if r.verifyFailures, err = m.Int64Counter("armornet.identity.workload.verify_failures",
+	if r.verifyFailures, err = m.Int64Counter(prefix+".workload.verify_failures",
 		metric.WithDescription("Org IdP tokens refused by verification, by reason")); err != nil {
 		return nil, fmt.Errorf("dex: workload metrics: %w", err)
 	}
-	if r.jwksFetches, err = m.Int64Counter("armornet.identity.workload.jwks_fetches",
+	if r.jwksFetches, err = m.Int64Counter(prefix+".workload.jwks_fetches",
 		metric.WithDescription("Org IdP JWKS fetches, by outcome and what triggered them")); err != nil {
 		return nil, fmt.Errorf("dex: workload metrics: %w", err)
 	}
-	if r.tokenLifetime, err = m.Float64Histogram("armornet.identity.workload.token_lifetime",
+	if r.tokenLifetime, err = m.Float64Histogram(prefix+".workload.token_lifetime",
 		metric.WithUnit("s"), metric.WithDescription("Lifetime of exchanged agent tokens, by the limit that set it")); err != nil {
 		return nil, fmt.Errorf("dex: workload metrics: %w", err)
 	}

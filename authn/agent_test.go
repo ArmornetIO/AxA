@@ -171,15 +171,19 @@ func TestAgentClaims_Interface(t *testing.T) {
 
 // signedAgentToken is an RS256 JWT for sub, valid until exp, and the verifier
 // that accepts it, so a test drives Authenticate through real verification.
-func signedAgentToken(t *testing.T, sub string, exp time.Time) (string, *oidc.IDTokenVerifier) {
+func signedAgentToken(t *testing.T, sub string, exp time.Time, groups ...string) (string, *oidc.IDTokenVerifier) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	const issuer = "https://dex.test"
-	payload, err := json.Marshal(map[string]any{
+	claims := map[string]any{
 		"iss": issuer, "sub": sub, "aud": "agent-client",
 		"iat": time.Now().Unix(), "exp": exp.Unix(),
-	})
+	}
+	if groups != nil {
+		claims["groups"] = groups
+	}
+	payload, err := json.Marshal(claims)
 	require.NoError(t, err)
 	signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) +
 		"." + base64.RawURLEncoding.EncodeToString(payload)
@@ -204,4 +208,19 @@ func TestAgentClaims_ExpiresAt(t *testing.T) {
 	e, ok := claims.(interface{ ExpiresAt() time.Time })
 	require.True(t, ok, "agent claims do not expose ExpiresAt")
 	require.True(t, e.ExpiresAt().Equal(exp), "ExpiresAt = %v, want the token's exp %v", e.ExpiresAt(), exp)
+}
+
+// An exchanged token carries the groups its issuer's host chose, and the
+// checker maps them to relations, so the claims have to hand them on. A
+// client_credentials token has no such claim and must read as no groups.
+func TestAgentClaims_Groups(t *testing.T) {
+	for _, groups := range [][]string{{"reports-readers", "eng"}, nil} {
+		tok, verifier := signedAgentToken(t, "agent:org-x:uuid-y", time.Now().Add(time.Hour), groups...)
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+
+		claims, err := NewAgentTokenProviderFromVerifier(verifier).Authenticate(context.Background(), r)
+		require.NoError(t, err)
+		require.Equal(t, groups, claims.Groups())
+	}
 }

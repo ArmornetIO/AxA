@@ -1,0 +1,7 @@
+# What each route of the reports API needs. A route that is not listed is
+# refused (no_policy_for_route).
+version: 1
+routes:
+  - match: "GET /reports/{name}"
+    relation: viewer
+    object: "report:{name}"

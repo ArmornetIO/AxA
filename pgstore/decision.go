@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -108,6 +109,47 @@ func (s *DecisionStore) ReachedResource(ctx context.Context, resourceType, resou
 		  AND outcome = $5
 		ORDER BY decided_at DESC`
 	return s.scanMany(ctx, q, resourceType, resourceID, from, to, string(access.Permit))
+}
+
+// ErrNoOrg refuses an org-bound read with no org: "every org" is the
+// operator's reads above, never a tenant read that lost its org on the way.
+var ErrNoOrg = errors.New("pgstore: decision read needs an org")
+
+// SubjectInOrg is ForSubject for a tenant-facing reader: only decisions the
+// subject got while acting in orgID, every outcome. A person in two orgs is two
+// histories, and one org's admin reads one of them.
+func (s *DecisionStore) SubjectInOrg(ctx context.Context, orgID string, sub access.Subject, since time.Time, limit int) ([]access.Decision, error) {
+	if orgID == "" {
+		return nil, ErrNoOrg
+	}
+	const q = `
+		SELECT id, org_id, subject_id, subject_kind, resource_type, resource_id,
+		       outcome, decided_at, correlation_key, content, sealed_origin
+		FROM access_decisions
+		WHERE subject_id = $1 AND subject_kind = $2 AND org_id = $3
+		  AND decided_at >= $4
+		ORDER BY decided_at DESC
+		LIMIT $5`
+	return s.scanMany(ctx, q, sub.ID, string(sub.Kind), orgID, since, limit)
+}
+
+// ResourceInOrg answers "who tried, and who got in" for one resource, by
+// subjects acting in orgID. Unlike ReachedResource it keeps refusals: an org
+// reading its own record wants the attempts too. Another org's subjects never
+// answer, even about this org's resource, because the row links them to theirs.
+func (s *DecisionStore) ResourceInOrg(ctx context.Context, orgID string, res access.Resource, since time.Time, limit int) ([]access.Decision, error) {
+	if orgID == "" {
+		return nil, ErrNoOrg
+	}
+	const q = `
+		SELECT id, org_id, subject_id, subject_kind, resource_type, resource_id,
+		       outcome, decided_at, correlation_key, content, sealed_origin
+		FROM access_decisions
+		WHERE resource_type = $1 AND resource_id = $2 AND org_id = $3
+		  AND decided_at >= $4
+		ORDER BY decided_at DESC
+		LIMIT $5`
+	return s.scanMany(ctx, q, res.Type, res.ID, orgID, since, limit)
 }
 
 // Unseal is break-glass and retrospective (why no collection flag). Recording

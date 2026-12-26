@@ -38,6 +38,8 @@ type Rule struct {
 	Tier string
 	// Quota is the metered capability spent; "" means unmetered.
 	Quota string
+	// Grant names a per-org grant the caller's org must hold; "" means none.
+	Grant string
 	// Consent requires accepted current terms. It replaced a path exemption
 	// table whose holes outlived their reasons.
 	Consent bool

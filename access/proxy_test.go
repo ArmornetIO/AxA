@@ -93,6 +93,7 @@ func proxyFor(sess *fakeSessions, broker *fakeBroker) (*Proxy, *memPreAuth) {
 			stubGate{deployed: true, accepted: true},
 			stubTiers{includes: true},
 			stubMeter{},
+			nil,
 			stubGraph{},
 		)},
 		Broker:        broker,
@@ -195,6 +196,7 @@ func TestAuthenticatedCallerGoesThroughThePipeline(t *testing.T) {
 		p.Resource = Resource{Type: "wiki", ID: "w1"}
 		p.Pipeline = &Pipeline{Evaluators: StandardEvaluators(
 			stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{},
+			nil,
 			stubGraph{err: ErrRelationAbsent},
 		)}
 		w := served(p, navigate("/wiki/page"))

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ArmornetIO/axa/authn"
+	"github.com/ArmornetIO/axa/directory"
 )
 
 // finishSignIn is everything a sign-in does once the issuer's answer is
@@ -147,6 +148,22 @@ func (h *Handlers) completeSignup(ctx context.Context, pre authn.PreAuthSession,
 func (h *Handlers) join(ctx context.Context, claims *IDTokenClaims, userID, orgID string) (string, error) {
 	if h.isOperator(claims.Subject) {
 		return orgID, nil
+	}
+	if h.Directory != nil && orgID != "" {
+		res, err := h.Directory.Join(ctx, directory.SignIn{
+			OrgID: orgID, UserID: userID, Subject: claims.Subject, ConnectorID: claims.ConnectorID,
+			Email: claims.Email, EmailVerified: claims.EmailVerified,
+		})
+		if err != nil {
+			return "", fmt.Errorf("%w: directory join in org %s: %w", errUnableToAuthenticate, orgID, err)
+		}
+		if res.Managed {
+			if res.Role == "" {
+				slog.InfoContext(ctx, "auth: org-less session — not provisioned by the org's directory", "org_id", orgID, "subject", claims.Subject)
+				return "", nil
+			}
+			return orgID, nil
+		}
 	}
 	_, err := h.Users.GetOrgRole(ctx, claims.Subject, orgID)
 	// Both mean "no membership row"; matching only one made the join

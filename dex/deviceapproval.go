@@ -73,7 +73,7 @@ func (g deviceGate) wrap(next http.Handler) http.Handler {
 func (g deviceGate) approve(w http.ResponseWriter, r *http.Request) bool {
 	subject := g.approver(r)
 	if subject == "" {
-		g.refuse(w, r, "Sign in to Armornet in this browser first, then enter the code again.")
+		g.refuse(w, r, "Sign in in this browser first, then enter the code again.")
 		return false
 	}
 	value, err := g.seal(deviceApproval{

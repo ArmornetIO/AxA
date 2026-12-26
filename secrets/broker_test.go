@@ -61,6 +61,7 @@ func (s *fakeStore) Read(_ context.Context, loc string) ([]byte, error) {
 	}
 	return []byte(s.values[loc]), nil
 }
+func (s *fakeStore) List(context.Context) ([]Entry, error) { return nil, nil }
 
 func (s *fakeStore) readCount() int {
 	s.mu.Lock()
@@ -334,10 +335,95 @@ func TestGrantTableExactMatch(t *testing.T) {
 		{"ns/x/sa/one", "", false},
 		{"", "a", false},
 	} {
-		if got := g.Allowed(caller(tc.subj), tc.name); got != tc.want {
+		if got := g.Allowed(context.Background(), caller(tc.subj), tc.name) == nil; got != tc.want {
 			t.Errorf("Allowed(%q, %q) = %v", tc.subj, tc.name, got)
 		}
 	}
+}
+
+// stubGrants answers err and counts its asks. block, when set, holds every
+// ask until it is closed.
+type stubGrants struct {
+	err   error
+	block chan struct{}
+	asks  chan struct{}
+}
+
+func (g *stubGrants) Allowed(context.Context, Caller, string) error {
+	if g.asks != nil {
+		g.asks <- struct{}{}
+	}
+	if g.block != nil {
+		<-g.block
+	}
+	return g.err
+}
+
+func TestBrokerGrants(t *testing.T) {
+	m := map[string]Mapping{"a": {Store: "gcp", Location: "loc/a"}}
+	for name, tc := range map[string]struct {
+		grant   error
+		secret  string
+		want    error
+		outcome Outcome
+		reason  Reason
+	}{
+		"permit mapped":        {nil, "a", nil, OutcomeServed, ""},
+		"permit unmapped":      {nil, "ghost", ErrRefused, OutcomeRefused, ReasonNoGrant},
+		"refuse mapped":        {ErrRefused, "a", ErrRefused, OutcomeRefused, ReasonNoGrant},
+		"refuse unmapped":      {fmt.Errorf("no: %w", ErrRefused), "ghost", ErrRefused, OutcomeRefused, ReasonNoGrant},
+		"unavailable mapped":   {ErrUnavailable, "a", ErrUnavailable, OutcomeFailed, ReasonPolicyUnavailable},
+		"unavailable unmapped": {ErrUnavailable, "ghost", ErrUnavailable, OutcomeFailed, ReasonPolicyUnavailable},
+		"unknown error mapped": {errors.New("boom"), "a", ErrUnavailable, OutcomeFailed, ReasonPolicyUnavailable},
+		"unknown unmapped":     {errors.New("boom"), "ghost", ErrUnavailable, OutcomeFailed, ReasonPolicyUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &fakeRecorder{}
+			g := &stubGrants{err: tc.grant, asks: make(chan struct{}, 4)}
+			st := &fakeStore{t: t, values: map[string]string{"loc/a": "va"}}
+			b := newBroker(t, st, rec, m, g)
+			_, err := b.Get(context.Background(), caller("ns/x/sa/one"), tc.secret)
+			if err != tc.want {
+				t.Fatalf("err = %v, want exactly %v", err, tc.want)
+			}
+			if n := len(g.asks); n != 1 {
+				t.Errorf("grants asked %d times, want 1", n)
+			}
+			recs := rec.all()
+			last := recs[len(recs)-1]
+			if last.Outcome != tc.outcome || last.Reason != tc.reason {
+				t.Errorf("last record = %+v, want %s/%s", last, tc.outcome, tc.reason)
+			}
+			if tc.want != nil && st.readCount() != 0 {
+				t.Error("a read that was not permitted reached the store")
+			}
+		})
+	}
+}
+
+// A grant check may be a network call, so it must not hold Replace out.
+func TestReplaceNotBlocked(t *testing.T) {
+	m := map[string]Mapping{"a": {Store: "gcp", Location: "loc/a"}}
+	g := &stubGrants{block: make(chan struct{}), asks: make(chan struct{}, 1)}
+	b := newBroker(t, &fakeStore{t: t}, &fakeRecorder{}, m, g)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.Get(context.Background(), caller("ns/x/sa/one"), "a")
+	}()
+	<-g.asks // Get is now inside Allowed
+	replaced := make(chan error, 1)
+	go func() { replaced <- b.Replace(m, NewGrantTable()) }()
+	select {
+	case err := <-replaced:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Replace waited on a grant check in flight")
+	}
+	close(g.block)
+	<-done
 }
 
 func TestParseRefresh(t *testing.T) {

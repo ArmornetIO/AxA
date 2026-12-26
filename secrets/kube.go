@@ -142,7 +142,7 @@ func (v *kubeVerifier) Verify(ctx context.Context, token string) (Caller, error)
 	if err != nil {
 		return Caller{}, fmt.Errorf("secrets: tokenreview: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.endpoint, bytes.NewReader(body)) // #nosec G704 -- the cluster's TokenReview endpoint from config
 	if err != nil {
 		return Caller{}, fmt.Errorf("secrets: tokenreview: %w", err)
 	}
@@ -150,7 +150,7 @@ func (v *kubeVerifier) Verify(ctx context.Context, token string) (Caller, error)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+own)
 
-	resp, err := v.client.Do(req)
+	resp, err := v.client.Do(req) // #nosec G704 -- the cluster's TokenReview endpoint from config
 	if err != nil {
 		return Caller{}, fmt.Errorf("%w: tokenreview: %w", ErrUnavailable, err)
 	}

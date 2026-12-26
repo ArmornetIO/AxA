@@ -120,12 +120,12 @@ type fakeMinter struct {
 	revoked []string
 }
 
-func (f *fakeMinter) Mint(_ context.Context, org, name string) (string, string, error) {
+func (f *fakeMinter) Mint(_ context.Context, org, name string) (Credentials, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := "agent:" + org + ":" + name
 	f.minted = append(f.minted, id)
-	return id, "raw-secret-value", nil
+	return Credentials{ClientID: id, ClientSecret: "raw-secret-value"}, nil
 }
 
 func (f *fakeMinter) Revoke(_ context.Context, id string) error {
@@ -184,7 +184,7 @@ func TestDeviceFlowHandsOverCredentialsOnce(t *testing.T) {
 	if err := c.WaitJSON(ctx, auth, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got != (Credentials{"agent:org-a:build-01", "raw-secret-value"}) {
+	if got != (Credentials{ClientID: "agent:org-a:build-01", ClientSecret: "raw-secret-value"}) {
 		t.Errorf("collected %+v", got)
 	}
 	if err := c.WaitJSON(ctx, auth, &got); !errors.Is(err, deviceauth.ErrExpired) {

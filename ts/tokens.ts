@@ -53,12 +53,12 @@ const emptyPATResponse = (): CreatePATResponse => ({
 export async function listPATs(
   includeRevoked = false,
 ): Promise<PersonalAccessToken[]> {
-  const r = await send<PersonalAccessToken[]>(
+  const r = await send<{ items?: PersonalAccessToken[] }>(
     "GET",
     `/api/tokens${includeRevoked ? "?include_revoked=true" : ""}`,
     { credentials: true },
   );
-  return r.ok ? (r.data ?? []) : [];
+  return r.ok ? (r.data?.items ?? []) : [];
 }
 
 // The plaintext token is in this response and nowhere else, ever again. A caller
@@ -86,9 +86,13 @@ export async function revokePAT(id: string): Promise<boolean> {
 // to grant to a new token. The server derives this from the caller's role and
 // enforces the same rule on create; a UI uses this only to avoid offering
 // scopes that would be refused.
-export async function listGrantableScopes(): Promise<string[]> {
-  const r = await send<{ scopes?: string[] }>("GET", "/api/tokens/scopes", {
+//
+// null when the request failed: an empty list means the role grants nothing,
+// and telling an owner that because a request failed sent them hunting a role
+// bug.
+export async function listGrantableScopes(): Promise<string[] | null> {
+  const r = await send<{ items?: string[] }>("GET", "/api/tokens/scopes", {
     credentials: true,
   });
-  return r.ok ? (r.data?.scopes ?? []) : [];
+  return r.ok ? (r.data?.items ?? []) : null;
 }

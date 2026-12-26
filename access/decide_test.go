@@ -17,6 +17,7 @@ var allReasons = []string{
 	ReasonConsentRequired,
 	ReasonConsentNotDeployed,
 	ReasonTierExcluded,
+	ReasonGrantRequired,
 	ReasonQuotaExhausted,
 	ReasonNoOrgScope,
 	ReasonRelationAbsent,
@@ -25,6 +26,9 @@ var allReasons = []string{
 	ReasonConsentUnevaluable,
 	ReasonOperatorOverride,
 	ReasonNotAdmitted,
+	ReasonNotMember,
+	ReasonNotInPolicy,
+	ReasonUnknownApp,
 }
 
 // Nothing joins the outage allowlist by accident.

@@ -14,6 +14,7 @@ type ServiceConfig struct {
 	Consent ConsentGate
 	Tiers   Tiers
 	Meter   Meter
+	Grants  Grants
 	Sink    Sink
 	Index   CorrelationIndexer
 	Seal    OriginSealer
@@ -26,7 +27,7 @@ type Service struct {
 
 func NewService(cfg ServiceConfig) *Service {
 	return &Service{pipeline: &Pipeline{
-		Evaluators: StandardEvaluators(cfg.Consent, cfg.Tiers, cfg.Meter, cfg.Graph),
+		Evaluators: StandardEvaluators(cfg.Consent, cfg.Tiers, cfg.Meter, cfg.Grants, cfg.Graph),
 		Sink:       cfg.Sink,
 		Index:      cfg.Index,
 		Seal:       cfg.Seal,

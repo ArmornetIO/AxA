@@ -20,9 +20,33 @@ var (
 
 // Store reads one value from one upstream store. A transient failure wraps
 // ErrUnavailable; any other error is treated as permanent.
+//
+// List returns metadata for every secret the store's identity may list, and
+// never requests a value: a host reports what a store holds without holding
+// more of it than its reads need. It is part of the one contract, not an
+// optional second interface, so no store kind can quietly report nothing. A
+// store whose identity may read but not list returns ErrListDenied.
 type Store interface {
 	Read(ctx context.Context, location string) ([]byte, error)
+	List(ctx context.Context) ([]Entry, error)
 }
+
+// Entry is one secret's metadata. Location is at the secret level, with no
+// version and no data key, so one secret is one entry however many mappings
+// point into it. A zero time is one the store does not report.
+type Entry struct {
+	Location        string
+	Tags            map[string]string
+	Created         time.Time
+	Changed         time.Time
+	Rotated         time.Time
+	RotationEnabled bool
+	LastAccessed    time.Time
+}
+
+// ErrListDenied means the store's identity may not list it. The host still
+// knows the secrets it maps, so it reports those alone rather than failing.
+var ErrListDenied = errors.New("secrets: list denied")
 
 // CallerKind says how a caller was proven.
 type CallerKind string
@@ -47,9 +71,12 @@ type Verifier interface {
 	Verify(ctx context.Context, token string) (Caller, error)
 }
 
-// Grants decides whether a caller may read a named secret.
+// Grants decides whether a caller may read a named secret. It returns nil,
+// ErrRefused or ErrUnavailable; the broker treats any other error as
+// ErrUnavailable, so nothing defaults to permit. It is asked for names the
+// broker does not map too, so timing cannot tell a caller which names exist.
 type Grants interface {
-	Allowed(c Caller, name string) bool
+	Allowed(ctx context.Context, c Caller, name string) error
 }
 
 // Recorder writes an access record. It must never be given a value.
@@ -146,6 +173,8 @@ const (
 	ReasonStoreUnavailable Reason = "store_unavailable"
 	ReasonStoreRefused     Reason = "store_refused" // not found or permission denied upstream
 	ReasonRecordFailed     Reason = "record_failed"
+	// ReasonPolicyUnavailable is a grant check that could not answer.
+	ReasonPolicyUnavailable Reason = "policy_unavailable"
 )
 
 // Record is one access record. It never holds a value.

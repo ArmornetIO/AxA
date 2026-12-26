@@ -29,7 +29,7 @@ func (m *namingMeter) Float64Histogram(name string, opts ...metric.Float64Histog
 }
 
 func TestNewWorkloadRecorder(t *testing.T) {
-	r, err := newWorkloadRecorder(nil)
+	r, err := newWorkloadRecorder(nil, DefaultMetricPrefix)
 	if err != nil {
 		t.Fatalf("nil meter: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestNewWorkloadRecorder(t *testing.T) {
 	}
 
 	m := &namingMeter{}
-	r, err = newWorkloadRecorder(m)
+	r, err = newWorkloadRecorder(m, "armornet.identity")
 	if err != nil {
 		t.Fatalf("meter: %v", err)
 	}

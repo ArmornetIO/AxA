@@ -2,8 +2,13 @@ package dex
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	dexserver "github.com/ArmornetIO/axa/internal/dex/server"
 )
 
 func TestNew_MissingIssuerURL(t *testing.T) {
@@ -95,5 +100,48 @@ func TestNew_WorkloadTokenTTL(t *testing.T) {
 				t.Fatalf("New: err = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// Start order is the usual reason every connector fails, so that one error is
+// waited out; anything else, and a wait that has run its course, must return.
+func TestAwaitConnectors(t *testing.T) {
+	wait := ConnectorWait{Timeout: 10 * time.Second, Initial: time.Second, Max: 4 * time.Second}
+	allFailed := fmt.Errorf("server: %w (1/1)", dexserver.ErrAllConnectorsFailed)
+	badConfig := errors.New("bad DSN")
+
+	for name, tc := range map[string]struct {
+		wait    ConnectorWait
+		errs    []error // one per attempt; the last repeats
+		slept   []time.Duration
+		wantErr error
+	}{
+		"up on the third attempt":   {wait, []error{allFailed, allFailed, nil}, []time.Duration{time.Second, 2 * time.Second}, nil},
+		"another error returns now": {wait, []error{badConfig}, nil, badConfig},
+		"delay doubles to the cap, and the total stops at the timeout": {wait, []error{allFailed},
+			[]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 3 * time.Second}, dexserver.ErrAllConnectorsFailed},
+		"negative timeout never waits": {ConnectorWait{Timeout: -1, Initial: time.Second, Max: time.Second}, []error{allFailed}, nil, dexserver.ErrAllConnectorsFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var slept []time.Duration
+			attempt := 0
+			_, err := awaitConnectors(context.Background(), tc.wait, func(d time.Duration) { slept = append(slept, d) }, func() (int, error) {
+				e := tc.errs[min(attempt, len(tc.errs)-1)]
+				attempt++
+				return attempt, e
+			})
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Errorf("err = %v, want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(slept, tc.slept) {
+				t.Errorf("slept %v, want %v", slept, tc.slept)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := awaitConnectors(ctx, wait, func(time.Duration) { t.Error("slept after cancel") }, func() (int, error) { return 0, allFailed }); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled wait returned %v", err)
 	}
 }

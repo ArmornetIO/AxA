@@ -67,20 +67,19 @@ type Headers struct {
 
 // Handler wraps next.
 func (h Headers) Handler(next http.Handler) http.Handler {
-	set := map[string]string{
-		"X-Content-Type-Options": "nosniff",
-		// Same-origin and not no-referrer: one page can still tell which of the
-		// site's own pages sent a visitor, and nothing leaks to another site.
-		"Referrer-Policy": "same-origin",
-		// Both, because X-Frame-Options is what older browsers read and
-		// frame-ancestors is what newer ones prefer. 'self' keeps the site's own
-		// previews, which frame its pages, working.
-		"X-Frame-Options":                   "SAMEORIGIN",
-		"Content-Security-Policy":           BaselineCSP,
-		"X-Permitted-Cross-Domain-Policies": "none",
-	}
+	set := http.Header{}
+	set.Set("X-Content-Type-Options", "nosniff")
+	// Same-origin and not no-referrer: one page can still tell which of the
+	// site's own pages sent a visitor, and nothing leaks to another site.
+	set.Set("Referrer-Policy", "same-origin")
+	// Both, because X-Frame-Options is what older browsers read and
+	// frame-ancestors is what newer ones prefer. 'self' keeps the site's own
+	// previews, which frame its pages, working.
+	set.Set("X-Frame-Options", "SAMEORIGIN")
+	set.Set("Content-Security-Policy", BaselineCSP)
+	set.Set("X-Permitted-Cross-Domain-Policies", "none")
 	if h.CSP != "" {
-		set["Content-Security-Policy"] = h.CSP
+		set.Set("Content-Security-Policy", h.CSP)
 	}
 	if h.HSTS > 0 {
 		v := "max-age=" + strconv.Itoa(int(h.HSTS.Seconds()))
@@ -90,22 +89,22 @@ func (h Headers) Handler(next http.Handler) http.Handler {
 		if h.HSTSPreload {
 			v += "; preload"
 		}
-		set["Strict-Transport-Security"] = v
+		set.Set("Strict-Transport-Security", v)
 	}
-	for name, v := range map[string]string{
-		"Content-Security-Policy-Report-Only": h.CSPReportOnly,
-		"Permissions-Policy":                  h.PermissionsPolicy,
-		"Cross-Origin-Resource-Policy":        h.CrossOriginResourcePolicy,
-		"Cross-Origin-Opener-Policy":          h.CrossOriginOpenerPolicy,
+	for _, opt := range []struct{ name, v string }{
+		{"Content-Security-Policy-Report-Only", h.CSPReportOnly},
+		{"Permissions-Policy", h.PermissionsPolicy},
+		{"Cross-Origin-Resource-Policy", h.CrossOriginResourcePolicy},
+		{"Cross-Origin-Opener-Policy", h.CrossOriginOpenerPolicy},
 	} {
-		if v != "" {
-			set[name] = v
+		if opt.v != "" {
+			set.Set(opt.name, opt.v)
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
 		for name, v := range set {
-			hd.Set(name, v)
+			hd.Set(name, v[0])
 		}
 		next.ServeHTTP(w, r)
 	})

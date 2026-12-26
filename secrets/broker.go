@@ -23,7 +23,7 @@ type Config struct {
 // @aag component=secrets-broker
 // @aag layer=core
 // @aag boundary=internal
-// @aag description=Secrets broker — checks a proven caller's grant, records the attempt before reading the upstream store and the outcome after, and withholds a value whose read it could not record
+// @aag description=Secrets broker — asks its Grants seam (a table, a remote policy service or the access pipeline) whether a proven caller may read, fails closed when that cannot answer, records the attempt before reading the upstream store and the outcome after, and withholds a value whose read it could not record
 // @aag handles-data=auth-tokens,encryption-keys
 // @aag participates-in=secret-read-flow
 type Broker struct {
@@ -71,13 +71,22 @@ func (b *Broker) Replace(m map[string]Mapping, g Grants) error {
 func (b *Broker) Get(ctx context.Context, c Caller, name string) (Value, error) {
 	b.mu.RLock()
 	mp, known := b.mappings[name]
-	allowed := known && b.grants.Allowed(c, name)
+	grants := b.grants
 	b.mu.RUnlock()
+
+	// Asked off the lock (it may be a network call) and for unmapped names
+	// too. Unavailable wins over unmapped: an outage that answered "refused"
+	// only for unmapped names would say which names exist.
+	allow := grants.Allowed(ctx, c, name)
 
 	rec := Record{ID: newID(), Kind: KindRead, Caller: c, Secret: name, Store: mp.Store}
 	// A refused or failed read releases nothing, so its record is best effort.
 	// Only the records that come before a release are checked.
-	if !allowed {
+	switch {
+	case allow != nil && !errors.Is(allow, ErrRefused):
+		_ = b.record(ctx, rec, OutcomeFailed, ReasonPolicyUnavailable)
+		return Value{}, ErrUnavailable
+	case allow != nil || !known:
 		_ = b.record(ctx, rec, OutcomeRefused, ReasonNoGrant)
 		return Value{}, ErrRefused
 	}

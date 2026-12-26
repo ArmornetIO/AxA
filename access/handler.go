@@ -1,12 +1,9 @@
 package access
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"time"
 )
 
@@ -63,7 +60,7 @@ func statusFor(reason string) int {
 	switch reason {
 	case ReasonInvalidToken:
 		return http.StatusUnauthorized
-	case ReasonNotAllowed, ReasonWrongAudience:
+	case ReasonNotAllowed, ReasonWrongAudience, ReasonNotMember, ReasonNotInPolicy, ReasonUnknownApp:
 		return http.StatusForbidden
 	default:
 		return http.StatusServiceUnavailable
@@ -80,33 +77,18 @@ func writeCheck(w http.ResponseWriter, status int, body checkResponse) {
 // KeysHandler serves GET /access/v1/keys: the verify set as a JWKS, for a
 // verifier outside this process.
 func KeysHandler(k *KeySet) http.Handler {
-	type jwk struct {
-		Kty string `json:"kty"`
-		Crv string `json:"crv"`
-		Kid string `json:"kid"`
-		X   string `json:"x"`
-		Use string `json:"use"`
-		Alg string `json:"alg"`
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			http.Error(w, "", http.StatusMethodNotAllowed)
 			return
 		}
-		keys := []jwk{}
-		if k != nil {
-			kids := make([]string, 0, len(k.verify))
-			for kid := range k.verify {
-				kids = append(kids, kid)
-			}
-			sort.Strings(kids)
-			for _, kid := range kids {
-				keys = append(keys, jwk{Kty: "OKP", Crv: "Ed25519", Kid: kid, Use: "sig", Alg: alg,
-					X: base64.RawURLEncoding.EncodeToString([]byte(ed25519.PublicKey(k.verify[kid])))})
-			}
+		body, err := k.JWKS()
+		if err != nil {
+			http.Error(w, "", http.StatusInternalServerError)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+		_, _ = w.Write(body)
 	})
 }

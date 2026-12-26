@@ -1,0 +1,10 @@
+model
+  schema 1.1
+
+type user
+
+type agent
+
+type report
+  relations
+    define viewer: [user, agent]

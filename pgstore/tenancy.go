@@ -113,6 +113,38 @@ WHERE u.subject = ANY($1)`
 	return out, nil
 }
 
+// ListMembers is everyone in orgID, oldest membership first. LastSeenAt is the
+// newest session the member holds in this org; sessions expire and are swept,
+// so nil means none is on record, not that they never signed in.
+func (s *UserStore) ListMembers(ctx context.Context, orgID string) ([]authn.OrgMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT u.id::text, u.subject, ou.role, ou.created_at,
+       (SELECT max(se.last_seen_at) FROM sessions se WHERE se.subject = u.subject AND se.org_id = ou.org_id)
+FROM users u
+JOIN organization_users ou ON u.id = ou.user_id
+WHERE ou.org_id = $1
+ORDER BY ou.created_at`, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: list members: %w", err)
+	}
+	defer rows.Close()
+	var out []authn.OrgMember
+	for rows.Next() {
+		var (
+			m    authn.OrgMember
+			seen sql.NullTime
+		)
+		if err := rows.Scan(&m.UserID, &m.Subject, &m.Role, &m.CreatedAt, &seen); err != nil {
+			return nil, fmt.Errorf("pgstore: scan member: %w", err)
+		}
+		if seen.Valid {
+			m.LastSeenAt = &seen.Time
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (s *UserStore) LinkOrgUser(ctx context.Context, orgID, userID, role string) error {
 	const q = `
 INSERT INTO organization_users (org_id, user_id, role, created_at)
@@ -354,8 +386,14 @@ func (s *OrgStore) CreateOrgConnector(ctx context.Context, orgID, id, _, _ strin
 
 // DeleteOrgConnector is scoped by org so one tenant cannot remove another's.
 func (s *OrgStore) DeleteOrgConnector(ctx context.Context, orgID, connectorID string) error {
-	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM connectors WHERE id = $1 AND org_id = $2`, connectorID, orgID); err != nil {
+	// The connector's workload bindings go with it. Connector ids are
+	// predictable, so a binding that outlived its connector would let whoever
+	// next creates that id sign in as this org's agent. Keyed on the org, not
+	// on the connector row, which the broker has usually deleted already.
+	const q = `
+WITH gone AS (DELETE FROM connectors WHERE id = $1 AND org_id = $2)
+DELETE FROM agent_workload_bindings WHERE connector_id = $1 AND org_id = $2`
+	if _, err := s.db.ExecContext(ctx, q, connectorID, orgID); err != nil {
 		return fmt.Errorf("pgstore: delete org connector: %w", err)
 	}
 	return nil

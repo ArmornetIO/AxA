@@ -1,6 +1,9 @@
 package secrets
 
-import "regexp"
+import (
+	"context"
+	"regexp"
+)
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
@@ -26,10 +29,9 @@ func NewGrantTable(gs ...Grant) GrantTable {
 	return t
 }
 
-func (t GrantTable) Allowed(c Caller, name string) bool {
-	if c.Subject == "" || name == "" {
-		return false
+func (t GrantTable) Allowed(_ context.Context, c Caller, name string) error {
+	if _, ok := t[Grant{Subject: c.Subject, Secret: name}]; !ok || c.Subject == "" || name == "" {
+		return ErrRefused
 	}
-	_, ok := t[Grant{Subject: c.Subject, Secret: name}]
-	return ok
+	return nil
 }

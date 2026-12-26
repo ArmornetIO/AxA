@@ -29,11 +29,11 @@ type Pipeline struct {
 
 // StandardEvaluators: ceiling, consent, commercial, graph. The order is also
 // correctness: the graph's availability can't change an answer that didn't need it.
-func StandardEvaluators(g ConsentGate, t Tiers, m Meter, graph Grapher) []Evaluator {
+func StandardEvaluators(g ConsentGate, t Tiers, m Meter, grants Grants, graph Grapher) []Evaluator {
 	return []Evaluator{
 		IdentityEvaluator(),
 		ConsentEvaluator(g),
-		CommercialEvaluator(t, m),
+		CommercialEvaluator(t, m, grants),
 		RelationshipEvaluator(graph),
 	}
 }

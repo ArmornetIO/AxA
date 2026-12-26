@@ -86,6 +86,7 @@ func TestWorkloadExchange_NoTokenAtRest(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			x := &workloadExchange{
+				tracer: workloadTracer(DefaultMetricPrefix),
 				issuer: testIssuer, ttl: time.Hour, now: time.Now, rec: noopRecorder{}, signer: sig,
 				verify: func(_ context.Context, connectorID, _ string) (WorkloadAttempt, error) {
 					a := WorkloadAttempt{ConnectorID: connectorID, Subject: "workload-7",

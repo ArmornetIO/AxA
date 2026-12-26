@@ -53,15 +53,12 @@ var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 const userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
 
 // Credentials is what the machine collects once approved.
-type Credentials struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-}
+type Credentials = axa.Credentials
 
 // Minter is the host's credential issuer. Revoke undoes a Mint whose
 // credentials nobody will ever collect.
 type Minter interface {
-	Mint(ctx context.Context, orgID, name string) (clientID, secret string, err error)
+	Mint(ctx context.Context, orgID, name string) (Credentials, error)
 	Revoke(ctx context.Context, clientID string) error
 }
 
@@ -141,14 +138,24 @@ func (s *Service) DeviceAuthorization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verify := s.cfg.VerificationURI
-	writeJSON(w, http.StatusOK, map[string]any{
-		"device_code":               deviceCode,
-		"user_code":                 userCode,
-		"verification_uri":          verify,
-		"verification_uri_complete": verify + "?code=" + url.QueryEscape(userCode),
-		"expires_in":                int(TTL.Seconds()),
-		"interval":                  pollInterval,
+	writeJSON(w, http.StatusOK, deviceAuthorization{
+		DeviceCode:              deviceCode,
+		UserCode:                userCode,
+		VerificationURI:         verify,
+		VerificationURIComplete: verify + "?code=" + url.QueryEscape(userCode),
+		ExpiresIn:               int(TTL.Seconds()),
+		Interval:                pollInterval,
 	})
+}
+
+// deviceAuthorization is RFC 8628 §3.2's response.
+type deviceAuthorization struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
 }
 
 // Token is RFC 8628 §3.4. Success carries client credentials, not tokens: the
@@ -199,11 +206,12 @@ func (s *Service) Approve(ctx context.Context, userCode, orgID string) (clientID
 	if hostname, err = s.Pending(ctx, userCode); err != nil {
 		return "", "", err
 	}
-	clientID, secret, err := s.cfg.Minter.Mint(ctx, orgID, hostname)
+	creds, err := s.cfg.Minter.Mint(ctx, orgID, hostname)
 	if err != nil {
 		return "", "", err
 	}
-	sealed, err := s.seal(payload{Hostname: hostname, Credentials: Credentials{clientID, secret}})
+	clientID = creds.ClientID
+	sealed, err := s.seal(payload{Hostname: hostname, Credentials: creds})
 	ok := false
 	if err == nil {
 		ok, err = s.cfg.Store.Approve(ctx, userCode, orgID, sealed)
@@ -281,12 +289,13 @@ func newUserCode() (string, error) {
 	return string(out), nil
 }
 
+type oauthErrorBody struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description,omitempty"`
+}
+
 func oauthError(w http.ResponseWriter, status int, code, desc string) {
-	body := map[string]string{"error": code}
-	if desc != "" {
-		body["error_description"] = desc
-	}
-	writeJSON(w, status, body)
+	writeJSON(w, status, oauthErrorBody{Error: code, ErrorDescription: desc})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

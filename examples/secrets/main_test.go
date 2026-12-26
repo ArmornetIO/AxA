@@ -25,6 +25,7 @@ func (m mapStore) Read(_ context.Context, loc string) ([]byte, error) {
 	}
 	return []byte(v), nil
 }
+func (m mapStore) List(context.Context) ([]secrets.Entry, error) { return nil, nil }
 
 func newTestServer(t *testing.T, log *bytes.Buffer) *httptest.Server {
 	t.Helper()

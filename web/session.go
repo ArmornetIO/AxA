@@ -37,11 +37,15 @@ type orgsGetter interface {
 // orgsByID reads the orgs in ids; one that cannot be read is absent, and its
 // entry lists without a name.
 func (h *Handlers) orgsByID(ctx context.Context, ids []string) map[string]authn.Organization {
+	return orgsByID(ctx, h.Orgs, ids)
+}
+
+func orgsByID(ctx context.Context, store authn.OrgStore, ids []string) map[string]authn.Organization {
 	out := make(map[string]authn.Organization, len(ids))
-	if h.Orgs == nil {
+	if store == nil {
 		return out
 	}
-	if g, ok := h.Orgs.(orgsGetter); ok {
+	if g, ok := store.(orgsGetter); ok {
 		orgs, err := g.GetOrgs(ctx, ids)
 		if err != nil {
 			slog.WarnContext(ctx, "list orgs: names unavailable", "err", err)
@@ -52,7 +56,7 @@ func (h *Handlers) orgsByID(ctx context.Context, ids []string) map[string]authn.
 		return out
 	}
 	for _, id := range ids {
-		if org, err := h.Orgs.GetOrg(ctx, id); err == nil {
+		if org, err := store.GetOrg(ctx, id); err == nil {
 			out[id] = org
 		}
 	}

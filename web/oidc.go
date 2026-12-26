@@ -58,6 +58,9 @@ type IDTokenClaims struct {
 	ConnectorID    string
 	UpstreamUserID string
 	Username       string
+	// Groups are the upstream's groups, present only when the flow asked for
+	// the "groups" scope.
+	Groups []string
 }
 
 // OIDCDexClient discovers lazily: an embedded issuer is still starting when the
@@ -182,12 +185,13 @@ func (c *OIDCDexClient) ValidateIDToken(ctx context.Context, raw string) (*IDTok
 		return nil, fmt.Errorf("dex client: ID token verification failed: %w", err)
 	}
 	var claims struct {
-		Subject         string `json:"sub"`
-		Nonce           string `json:"nonce"`
-		Email           string `json:"email"`
-		EmailVerified   bool   `json:"email_verified"`
-		Name            string `json:"name"`
-		Username        string `json:"preferred_username"`
+		Subject         string   `json:"sub"`
+		Nonce           string   `json:"nonce"`
+		Email           string   `json:"email"`
+		EmailVerified   bool     `json:"email_verified"`
+		Name            string   `json:"name"`
+		Username        string   `json:"preferred_username"`
+		Groups          []string `json:"groups"`
 		FederatedClaims struct {
 			ConnectorID string `json:"connector_id"`
 			UserID      string `json:"user_id"`
@@ -210,6 +214,7 @@ func (c *OIDCDexClient) ValidateIDToken(ctx context.Context, raw string) (*IDTok
 		ConnectorID:    claims.FederatedClaims.ConnectorID,
 		UpstreamUserID: claims.FederatedClaims.UserID,
 		Username:       claims.Username,
+		Groups:         claims.Groups,
 	}, nil
 }
 

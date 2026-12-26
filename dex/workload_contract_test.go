@@ -210,6 +210,7 @@ func TestWorkloadExchange_Contract(t *testing.T) {
 			var hosts []WorkloadAttempt
 			rec := &fakeRecorder{}
 			x := &workloadExchange{
+				tracer: workloadTracer(DefaultMetricPrefix),
 				issuer: testIssuer,
 				ttl:    ttl,
 				now:    func() time.Time { return now },

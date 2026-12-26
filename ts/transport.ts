@@ -58,6 +58,9 @@ export interface Failure {
 export interface TransportHooks {
   beforeRequest?(ctx: RequestContext): void | Promise<void>;
   onFailure?(ctx: RequestContext, failure: Failure): void;
+  /** Answers a request without the network: a host's fixtures for a preview
+   *  or a demo. Undefined lets the request go out. */
+  respond?(ctx: RequestContext): ApiResult<unknown> | undefined;
 }
 
 let hooks: TransportHooks = {};
@@ -90,6 +93,8 @@ export async function send<T>(
   const ctx: RequestContext = { method, path };
   try {
     await hooks.beforeRequest?.(ctx);
+    const local = hooks.respond?.(ctx);
+    if (local !== undefined) return local as ApiResult<T>;
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (credentials && method !== "GET") headers[csrfHeader] = "1";

@@ -411,8 +411,11 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 	// start with "failed to open all connectors (0/0)". That is every fresh
 	// install here: AllowNoConnectors is on and connectors are seeded after
 	// startup. Nothing failed when there was nothing to open.
+	//
+	// ARMORNET FORK: the error wraps ErrAllConnectorsFailed, so the host can
+	// tell "the IdPs are not up yet" from a configuration error and wait.
 	if c.ContinueOnConnectorFailure && len(storageConnectors) > 0 && failedCount == len(storageConnectors) {
-		return nil, fmt.Errorf("server: failed to open all connectors (%d/%d)", failedCount, len(storageConnectors))
+		return nil, fmt.Errorf("server: %w (%d/%d)", ErrAllConnectorsFailed, failedCount, len(storageConnectors))
 	}
 
 	// Load static (in-memory) connectors from Config.Connectors. These are never
@@ -864,6 +867,10 @@ func openConnector(logger *slog.Logger, conn storage.Connector) (connector.Conne
 
 	return c, nil
 }
+
+// ARMORNET FORK: ErrAllConnectorsFailed is NewServer's error when every stored
+// connector failed to open. Upstream returns it as a bare string.
+var ErrAllConnectorsFailed = errors.New("failed to open all connectors")
 
 // OpenConnector updates server connector map with specified connector object.
 func (s *Server) OpenConnector(conn storage.Connector) (Connector, error) {

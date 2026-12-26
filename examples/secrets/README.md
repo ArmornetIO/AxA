@@ -45,6 +45,8 @@ HTTP so it runs with nothing else set up.
 | `GRANT_SUBJECT` | `ns/default/sa/app`, the one caller allowed to read it |
 | `DEV_TOKEN` | the one token accepted, as `GRANT_SUBJECT` (local only) |
 | `KUBE_AUDIENCE` | set in a pod to prove callers by TokenReview instead |
+| `POLICY_URL` | unset. Set to an `https` `secrets.DecideHandler` URL to ask it on every read instead of using the one grant |
+| `POLICY_TOKEN_FILE` | with `POLICY_URL`: the file holding this broker's token for the policy service |
 | `ADDR` | `127.0.0.1:8082` |
 
 ## What to read

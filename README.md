@@ -69,26 +69,52 @@ docker compose up -d          # Postgres on :5433
 go run .                      # the API on http://localhost:8081
 ```
 
-Its whole guard is a ten-line `requireSession` middleware over AxA's session
-lookup, and a protected route reads the signed-in principal from it:
+The example's whole guard is one middleware over AxA's session lookup:
+
+```go
+// requireSession is the whole of "behind our auth" for this API: a live
+// session cookie, or 401.
+func requireSession(auth *web.Handlers) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sess, ok := auth.SessionFrom(c.Request)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "sign in first"})
+			return
+		}
+		c.Set(sessionKey, sess)
+		c.Next()
+	}
+}
+```
+
+A route behind it reads who is calling:
 
 ```go
 api := r.Group("/api", requireSession(auth))
 api.GET("/hello", func(c *gin.Context) {
-	sess := c.MustGet("session").(authn.SessionRecord)
-	c.JSON(http.StatusOK, gin.H{"hello": sess.Subject, "org_id": sess.OrgID})
+	who := session(c)
+	c.JSON(http.StatusOK, gin.H{"hello": who.Subject, "org_id": who.OrgID})
 })
 ```
 
 Need your own UI? [`examples/custom-login`](examples/custom-login) puts a
-designed login page over the same flow.
+designed login page over the same flow. Building agents?
+[`examples/agents`](examples/agents) signs in three of them, built with the
+Claude Agent SDK, the Copilot SDK and LangChain, each as its own client.
 
 ## Design: seams and state
 
-**The module defines seams; the host implements them.** AxA handles the state
-machines of authentication and authorization. Persistence, delivery (such as
-sending email) and your domain decisions are interfaces you implement, such as
-`PATLookup`, `MagicLinkStore` and `Notifier`.
+**AxA runs sign-in and access checks. The host supplies three things:**
+
+- **A database.** AxA ships the Postgres stores for everything it keeps: users,
+  orgs, sessions, personal access tokens, magic links and agent clients
+  (`pgstore`). You pass in an opened `*sql.DB`. Each store sits behind a small
+  interface, such as `PATLookup` or `MagicLinkStore`, so a test or another
+  database can stand in; you do not write one to get started.
+- **Delivery.** AxA decides when an email goes out; your `Notifier` sends it.
+- **Your product's rules.** Which role, plan or token scope may call which
+  route is yours to check before a request reaches AxA's handlers. AxA then
+  checks that what the request names belongs to the caller's org.
 
 **You own the database.** AxA ships a Postgres store (`pgstore`), but it never
 migrates or takes over your database:
@@ -103,10 +129,16 @@ So your own tables, such as `tenants` or `workspaces`, can reference AxA's
 ## Secrets broker
 
 [`secrets`](secrets) hands a value from an upstream secret store (Google Secret
-Manager in [`secrets/gcp`](secrets/gcp)) to a caller that has proved who it is
+Manager in [`secrets/google/gcp`](secrets/google/gcp)) to a caller that has proved who it is
 and holds an exact grant, recording every attempt. It uses only the standard
 library and is independent of the sign-in packages.
 [`examples/secrets`](examples/secrets) serves one secret to one granted caller.
+
+[`secrets/rotation`](secrets#rotation) changes a secret with no moment where
+the value in use stops working: introduce a new value, promote it, retire the
+old, with a gate proving each step. It ships one kind,
+[`pgroles`](secrets/rotation/kube/pgroles), which rotates a Postgres password
+held in a Kubernetes Secret by alternating two login roles.
 
 ## HTTP middleware
 
@@ -135,18 +167,25 @@ Set `dex.Config.MCP` and the broker becomes the authorization server for
 against it:
 
 ```go
-type MCPResources interface {
-	Known(ctx context.Context, uri string) bool // is uri a registered MCP server?
-}
+// mcpServers are the MCP endpoints this broker may issue tokens for. A token
+// names one of them as its audience, and is good there and nowhere else.
+type mcpServers map[string]bool
 
-dex.Config{
-	// ...
+func (m mcpServers) Known(_ context.Context, uri string) bool { return m[uri] }
+
+broker, err := dex.New(dex.Config{
+	IssuerURL:   issuer,
+	DatabaseURL: os.Getenv("DATABASE_URL"),
 	MCP: dex.MCPConfig{
-		Resources:           registry, // nil leaves all of this off
-		DynamicRegistration: true,     // serve POST <issuer>/register; off by default
+		Resources:           mcpServers{"https://example.com/mcp": true},
+		DynamicRegistration: true,
 	},
-}
+})
 ```
+
+`Resources` is any `dex.MCPResources`; leaving it nil turns all of this off.
+`DynamicRegistration` serves `POST <issuer>/register` and is off by default,
+because that endpoint is unauthenticated and every call stores a client.
 
 With it set:
 
@@ -192,10 +231,23 @@ token by RFC 8693 token exchange through one OIDC connector, and admits only
 the jobs its allowlist names:
 
 ```go
-ci, err := axa.GitHubActions("123456789").Connector(issuerURL) // repository_id
-// add ci to the broker's connectors, then:
-handlers.ExchangeConnectorID = axa.CIConnectorID // mounts POST /api/auth/exchange
+// Allow repositories by id. A name passes for whoever registers it after
+// a rename or a delete.
+ci, err := axa.GitHubActions("123456789").Connector(issuer)
+if err != nil {
+	log.Fatal(err)
+}
+
+broker, err := dex.New(dex.Config{
+	IssuerURL:   issuer,
+	DatabaseURL: os.Getenv("DATABASE_URL"),
+	Connectors:  []axa.Connector{ci},
+})
 ```
+
+Then set `handlers.ExchangeConnectorID = axa.CIConnectorID`, which mounts
+`POST /api/auth/exchange`. Both broker snippets compile as one example in
+[`dex/example_test.go`](dex/example_test.go).
 
 The job, granted `permissions: id-token: write`, trades its token for the
 session cookie:
@@ -228,6 +280,123 @@ so `/invites/accept` never accepts one.
   code too; if not, keep this off.
 - **One route.** Without `ExchangeConnectorID` the route is not mounted.
 
+## SCIM provisioning
+
+[`directory`](directory) hands an org's memberships to its own IdP, and
+[`scim`](scim) is the SCIM 2.0 endpoint Okta and Entra push to. An org is in
+one of two modes. In `off` nothing changes: people join by invite as before.
+In `scim` the directory decides who is in the org and with which role.
+
+```go
+dir, err := directory.New(directory.Config{
+	Store:      pgstore.NewDirectoryStore(db),
+	Roles:      directory.Roles{"owner", "admin", "member"}, // highest first
+	Sealer:     sealer,     // required: rows hold names and emails
+	Connectors: orgStore,   // which connectors are the org's own
+	OnRemoved:  revokeMine, // drop what you granted the person in that org
+	OnChange:   audit,      // every change, never an email or a name
+})
+if err != nil {
+	return err
+}
+
+handlers.Directory = dir // sign-in links people and asks the directory
+admin.Directory = dir    // settings, group roles, cut-over, SCIM token
+srv := &scim.Server{Directory: dir, Base: "https://example.com/scim/v2"}
+// mount srv.Routes() outside your session chain: each checks its own bearer
+```
+
+- **Sealed, with keyed lookups.** Every attribute that names a person is one
+  sealed blob. SCIM's `eq` filters run on HMAC indexes keyed by a random
+  per-org key, stored sealed, so one email indexes differently in two orgs.
+- **People link at sign-in.** A pushed user becomes a person the first time
+  someone signs in through one of the org's own connectors (never a global
+  one) with a verified email equal to the pushed `userName`. A linked row is
+  never relinked.
+- **The token turns on provisioning; the mode turns on authority.** Pushes are
+  stored in any mode. Moving to `scim` is a preview and a commit that refuses
+  to leave no owner or to remove the caller.
+- **Removal ends everything in that org**: the membership row, the org's
+  sessions and personal access tokens, then `OnRemoved`. `active=false` only
+  suspends: the row, sessions and PATs go, grants stay. The last holder of
+  the top role is never removed by a push: a group change is held and
+  reported, and deleting or deactivating them answers the IdP 409.
+- **Authorize the admin routes as owner-only writes.** `web.Admin`'s directory
+  routes trust your policy like every Admin route. Reads can be your admin
+  role; every write (the token, group roles, the default role, the mode) hands
+  out roles up to the top one, so give it only to that role. The same goes for
+  writes to the org's connectors: a verified email from one links a sign-in to
+  a provisioned seat, so whoever can add or repoint a connector can claim any
+  seat not yet linked.
+
+## Account and org admin
+
+`web.Admin` serves a person's personal access tokens and an org's profile,
+members, invites, domain allowlist, sign-in connectors, agent clients and
+agent sign-in settings. Mount its `Routes()` behind
+your own authorization (one policy row per route), and attach who is calling
+with `web.WithCaller`: the user, the org they act in, their role there, and a
+token caller's own scopes. Admin then checks every hop below your decision: the
+org in the path must be the caller's, a token never exceeds whoever issues it,
+and a connector is touched only through an org that has it. Give it a
+`ProbeClient` that cannot reach internal addresses; the issuer a connector
+test fetches is an org admin's input.
+
+Each group of routes is on when its store is set and answers 503 when it is
+not, so the route table is the same for every host. The stores are AxA's own
+(`pgstore`); what you supply is your product's part:
+
+| Field | What you supply |
+|---|---|
+| `Scopes` | the scopes a token may carry, as an `authn.ScopeCatalog` |
+| `Clients` | a `clients.Minter` over your broker and a `ClientRegistry` |
+| `OnClientChange`, `OnPATChange` | what to do when a credential changes, such as warning its owner |
+| `Enroll` | your `enroll.Service`, for the approval routes |
+| `StepUp` | `Handlers.StartStepUp` |
+
+`web.SeatCaller` decides which org a caller acts in, for the `Caller` you
+attach. It fails closed: an org a credential names counts only if the caller
+is a member, a session is never seated in an org it did not pick, a token
+with no org uses a sole membership only when there is exactly one, and an
+agent acts in the org its token names.
+
+## Agent clients
+
+An agent signs in with a client id and secret. `clients.Minter` is the one
+place they are made, rotated and revoked: every client it mints is recorded
+in a registry with its org and who made it, and a client with no registry row
+cannot be shown, rotated or revoked through it. The id is
+`agent:<org>:<id>`; the org prefix is the server's, so a caller can name
+neither another org's client nor one of your own.
+
+```go
+minter := &clients.Minter{
+	Clients:  clients.FromBroker(svc.Broker()),
+	Registry: pgstore.NewClientRegistry(db),
+}
+admin := &web.Admin{Clients: minter, Workloads: pgstore.NewWorkloadStore(db)}
+```
+
+The routes are under `/api/admin/orgs/{org_id}/agent-clients`, for an org
+admin. `cli` is the commands for them, its own module because it draws with
+Showcase's terminal layer (`github.com/ArmornetIO/showcase/tui`); `cli/cmd/identity`
+is the binary, and a host with its own binary mounts the same commands with
+`cli.Lookup`:
+
+```console
+$ export AXA_SERVER=https://id.example.com AXA_TOKEN=<a personal access token>
+$ identity client create -name build-agent
+$ identity client list -o json
+$ identity client secret create build-agent
+$ identity token create ci -scopes agents:read -expires 720h
+$ identity tui client          # a live table; D revokes the selected row
+```
+
+A secret is shown once. Replacing a secret stops the old one signing in at
+once; revoking a client stops it signing in at once. Neither recalls a token
+already issued, which works until it expires, so keep token lifetimes short
+(`dex.Config.IDTokensValidFor`).
+
 ## Machine enrollment
 
 `enroll` is a device grant (RFC 8628) that ends in a client credential, so an
@@ -242,11 +411,20 @@ svc, err := enroll.New(enroll.Config{
 	Minter:          minter,           // yours: Mint(ctx, orgID, name), Revoke
 	VerificationURI: "/agents/enroll", // your approval page; ?code= is appended
 })
-mux.HandleFunc("POST /enroll/device/code", svc.DeviceAuthorization) // public
-mux.HandleFunc("POST /enroll/token", svc.Token)                     // public
-// On your approval page, once you have decided the signed-in person may act
-// for orgID: svc.Pending(ctx, code) to show the hostname, svc.Approve(ctx, code, orgID).
+if err != nil {
+	return err
+}
+
+// Public: a machine asking to enroll has nothing to sign in with yet.
+mux.HandleFunc("POST /enroll/device/code", svc.DeviceAuthorization)
+mux.HandleFunc("POST /enroll/token", svc.Token)
 ```
+
+Your approval page shows `svc.Pending(ctx, code)`, the hostname the machine
+sent. Once you have decided the signed-in person may act for `orgID`, it calls
+`svc.Approve(ctx, code, orgID)`. `web.Admin` has that page's two routes
+(`{org}/agent-enroll/{user_code}`) when you set `Enroll`: it refuses a token
+caller, and records the approver as the client's maker.
 
 The machine is any RFC 8628 client: `deviceauth.Client` with
 `Params: url.Values{"hostname": {host}}` and `WaitJSON` into
@@ -257,11 +435,11 @@ the machine.
 ## Development
 
 AxA is split into several modules (`authn`, `authz`, `ginauthz`, `secrets`,
-`secrets/gcp` and each example), so `./...` from the root doesn't reach them
+`secrets/gcp`, `secrets/google`, `secrets/rotation/kube` and each example), so `./...` from the root doesn't reach them
 all. To vet and test everything:
 
 ```sh
-for m in . authn authz ginauthz secrets secrets/gcp examples/gin-basic examples/secrets; do
+for m in . authn authz ginauthz secrets secrets/gcp secrets/google secrets/rotation/kube examples/agents examples/gin-basic examples/secrets; do
   (cd $m && go vet ./... && go test ./...)
 done
 ```

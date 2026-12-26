@@ -1,0 +1,14 @@
+# <class>\t<text>   or   -\t<text that must not change>
+aws-key	creds AKIAABCDEFGHIJKLMNOP in the env
+github-token	token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked
+github-token	github_pat_11ABCDEFG0abcdefghijklmn_xyz
+slack-token	hook xoxb-1234567890-abcdefghij
+secret-key	OPENAI sk-abcdefghijklmnopqrstuvwx
+private-key	-----BEGIN RSA PRIVATE KEY-----
+credential	api_key = "abcdefghijklmnop1234"
+credential	PASSWORD: hunter2hunter2hunter2
+email	ask jane.doe@example.com about it
+phone	call +1 (313) 555-0142 tomorrow
+-	upgrade lodash from 4.17.20 to 4.17.21
+-	48 risks, 6 over appetite, 3 unreviewed
+-	skeleton key ring

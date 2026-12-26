@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -434,6 +435,50 @@ func TestWorkloadVerify(t *testing.T) {
 			}
 		})
 	}
+
+	// The host chooses which of these an agent token carries, so it must see
+	// the upstream list as signed; a claim of another shape is no groups, not a
+	// refused sign-in.
+	t.Run("groups claim", func(t *testing.T) {
+		for _, tc := range []struct {
+			claim any
+			want  []string
+		}{
+			{[]string{"reports-readers", "eng"}, []string{"reports-readers", "eng"}},
+			{"reports-readers", nil},
+			{nil, nil},
+		} {
+			v, _ := newTestVerifier(conns, false, &fakeClock{t: start})
+			a, err := v.Verify(context.Background(), "org-a", sign(t, k1, "JWT", with(func(c claims) {
+				if tc.claim != nil {
+					c["groups"] = tc.claim
+				}
+			})))
+			if err != nil {
+				t.Fatalf("groups %v: Verify: %v", tc.claim, err)
+			}
+			if !slices.Equal(a.Groups, tc.want) {
+				t.Errorf("groups %v: attempt carries %v, want %v", tc.claim, a.Groups, tc.want)
+			}
+		}
+	})
+
+	// A directory lookup keyed on an address the IdP has not verified would
+	// look up whoever the token says it is.
+	t.Run("email only when verified", func(t *testing.T) {
+		for verified, want := range map[bool]string{true: "svc@org-a.example", false: ""} {
+			v, _ := newTestVerifier(conns, false, &fakeClock{t: start})
+			a, err := v.Verify(context.Background(), "org-a", sign(t, k1, "JWT", with(func(c claims) {
+				c["email"], c["email_verified"] = "svc@org-a.example", verified
+			})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Email != want {
+				t.Errorf("email_verified=%v: attempt carries %q, want %q", verified, a.Email, want)
+			}
+		}
+	})
 
 	// Not parallel: safedial is a package global the fork's client reads.
 	t.Run("private-IP issuer refused under safedial", func(t *testing.T) {

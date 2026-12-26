@@ -82,10 +82,10 @@ func TestMiddlewareIsStandardLibrary(t *testing.T) {
 }
 
 // TestSecretsLayering keeps the secrets core standard-library only, so a host
-// links a cloud SDK only through the store module it chose, and keeps both
-// modules free of the broker's authn, authz and access.
+// links a cloud SDK or client-go only through the module it chose, and keeps
+// every secrets module free of the broker's authn, authz and access.
 func TestSecretsLayering(t *testing.T) {
-	for _, dir := range []string{"secrets", "secrets/gcp"} {
+	for _, dir := range []string{"secrets", "secrets/gcp", "secrets/rotation/kube"} {
 		for pkg, deps := range goList(t, dir, "Deps", "./...") {
 			for _, d := range deps {
 				for _, b := range []string{pkgAuthn, pkgAuthz, pkgAccess} {

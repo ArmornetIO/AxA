@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/ArmornetIO/axa/authn"
@@ -139,6 +140,11 @@ type Handlers struct {
 	// email, the only moment it is in hand. An error is logged, never fatal.
 	OnVerifiedEmail func(ctx context.Context, subject, email string) error
 
+	// Directory, when set, is asked first at every sign-in into an org: it
+	// links a provisioned person, and while the org's directory manages it
+	// its answer is final.
+	Directory DirectoryJoin
+
 	// OnAuthenticatorChange runs after a second factor is bound to or removed
 	// from the subject, so the host can tell the holder (NIST SP 800-63B
 	// §4.1.2.1, §4.5). The host logs its own failures.
@@ -210,6 +216,9 @@ func (h *Handlers) Routes() []Route {
 		{http.MethodPost, "/logout", "handleLogout", h.handleLogout, nil, noContent, g(csrf)},
 		// No CSRF guard — back-channel requests come from the issuer, not a browser.
 		{http.MethodPost, "/backchannel-logout", "handleBackchannelLogout", h.handleBackchannelLogout, nil, ok(nil), nil},
+		// What a sign-in screen reads before anyone is signed in (public.go).
+		{http.MethodGet, "/api/orgs/{slug}/connectors", "handleResolveSlugConnectors", h.handleResolveSlugConnectors, nil, ok(WorkspaceConnectors{}), nil},
+		{http.MethodGet, "/api/invites/{token}", "handleGetInvite", h.handleGetInvite, nil, ok(InvitePreview{}), nil},
 	}
 	if h.ExchangeConnectorID != "" {
 		rows = append(rows, row{http.MethodPost, "/exchange", "handleTokenExchange", h.handleTokenExchange, exchangeRequest{},
@@ -244,8 +253,13 @@ func (h *Handlers) Routes() []Route {
 		for i := len(rw.guards) - 1; i >= 0; i-- {
 			hd = rw.guards[i](hd)
 		}
+		// A row that names its whole path sits outside /api/auth.
+		path := rw.path
+		if !strings.HasPrefix(path, "/api/") {
+			path = "/api/auth" + path
+		}
 		out = append(out, Route{
-			Method: rw.method, Path: "/api/auth" + rw.path, Handler: hd,
+			Method: rw.method, Path: path, Handler: hd,
 			OperationID: rw.op, Request: rw.req, Responses: rw.resp,
 		})
 	}

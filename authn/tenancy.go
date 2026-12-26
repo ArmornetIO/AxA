@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrNoMembership is returned when a subject holds no role in the named org.
@@ -125,4 +126,15 @@ type OrgStore interface {
 	// IsGlobalConnector reports whether a connector is available to every org
 	// rather than registered to one.
 	IsGlobalConnector(ctx context.Context, connectorID string) (bool, error)
+}
+
+// OrgMember is one person in an org. Subject is the identity provider's
+// subject, the only handle kept for a person; UserID is what other rows key on.
+type OrgMember struct {
+	UserID    string    `json:"user_id"`
+	Subject   string    `json:"subject"` // agent:pseudonym
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+	// LastSeenAt is the newest session in this org; nil when none is on record.
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 }

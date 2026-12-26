@@ -121,6 +121,21 @@ func (v *upstreamVerifier) Verify(ctx context.Context, connectorID, raw string) 
 	}
 	v.rec.verifyDone(ctx, verifyOK, time.Since(began))
 	a.Subject, a.Audience, a.Expiry = tok.Subject, tok.Audience, tok.Expiry
+	// A groups claim of any other shape is no groups: a token is not refused
+	// over a claim the host may never use.
+	var groups struct {
+		Groups []string `json:"groups"`
+	}
+	if tok.Claims(&groups) == nil {
+		a.Groups = groups.Groups
+	}
+	var email struct {
+		Email    string `json:"email"`
+		Verified bool   `json:"email_verified"`
+	}
+	if tok.Claims(&email) == nil && email.Verified {
+		a.Email = email.Email
+	}
 	return a, nil
 }
 
