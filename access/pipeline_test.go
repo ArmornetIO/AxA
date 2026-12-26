@@ -31,6 +31,13 @@ func (s stubTiers) Includes(context.Context, Subject, string) (string, error) {
 	return ReasonTierExcluded, s.err
 }
 
+type stubGrants struct {
+	held bool
+	err  error
+}
+
+func (s stubGrants) Holds(context.Context, Subject, string) (bool, error) { return s.held, s.err }
+
 type stubMeter struct {
 	spent bool
 	err   error
@@ -91,6 +98,7 @@ func allPermitting(sink Sink) *Pipeline {
 			stubGate{deployed: true, accepted: true},
 			stubTiers{includes: true},
 			stubMeter{},
+			nil,
 			stubGraph{},
 		),
 		Sink: sink,
@@ -126,7 +134,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 		{
 			name: "consent not accepted",
 			p: &Pipeline{Evaluators: StandardEvaluators(
-				stubGate{deployed: true, accepted: false}, stubTiers{includes: true}, stubMeter{}, stubGraph{},
+				stubGate{deployed: true, accepted: false}, stubTiers{includes: true}, stubMeter{}, nil, stubGraph{},
 			)},
 			req:  request(fullRule()),
 			want: ReasonConsentRequired,
@@ -134,7 +142,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 		{
 			name: "consent ledger unreadable",
 			p: &Pipeline{Evaluators: StandardEvaluators(
-				stubGate{deployed: true, err: errors.New("db down")}, stubTiers{includes: true}, stubMeter{}, stubGraph{},
+				stubGate{deployed: true, err: errors.New("db down")}, stubTiers{includes: true}, stubMeter{}, nil, stubGraph{},
 			)},
 			req:  request(fullRule()),
 			want: ReasonConsentUnevaluable,
@@ -142,7 +150,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 		{
 			name: "tier excluded",
 			p: &Pipeline{Evaluators: StandardEvaluators(
-				stubGate{deployed: true, accepted: true}, stubTiers{includes: false}, stubMeter{}, stubGraph{},
+				stubGate{deployed: true, accepted: true}, stubTiers{includes: false}, stubMeter{}, nil, stubGraph{},
 			)},
 			req:  request(fullRule()),
 			want: ReasonTierExcluded,
@@ -150,7 +158,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 		{
 			name: "quota exhausted",
 			p: &Pipeline{Evaluators: StandardEvaluators(
-				stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{spent: true}, stubGraph{},
+				stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{spent: true}, nil, stubGraph{},
 			)},
 			req:  request(fullRule()),
 			want: ReasonQuotaExhausted,
@@ -159,6 +167,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 			name: "relation absent",
 			p: &Pipeline{Evaluators: StandardEvaluators(
 				stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{},
+				nil,
 				stubGraph{err: ErrRelationAbsent},
 			)},
 			req:  request(fullRule()),
@@ -168,6 +177,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 			name: "graph transport failure",
 			p: &Pipeline{Evaluators: StandardEvaluators(
 				stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{},
+				nil,
 				stubGraph{err: errors.New("connection refused")},
 			)},
 			req:  request(fullRule()),
@@ -202,7 +212,7 @@ func TestNoRefusalHasAnEmptyReason(t *testing.T) {
 	}
 }
 
-// The six distinct refusal conditions must name six distinct codes. Collapsing
+// The seven distinct refusal conditions must name seven distinct codes. Collapsing
 // any two of them is how "you are refused" stops being actionable.
 func TestRefusalConditionsAreDistinguishable(t *testing.T) {
 	seen := map[string]string{}
@@ -215,11 +225,12 @@ func TestRefusalConditionsAreDistinguishable(t *testing.T) {
 	add("relationship", ReasonRelationAbsent)
 	add("consent", ReasonConsentRequired)
 	add("tier", ReasonTierExcluded)
+	add("grant", ReasonGrantRequired)
 	add("quota", ReasonQuotaExhausted)
 	add("credential ceiling", ReasonInsufficientCredentialScope)
 	add("policy gap", ReasonNoPolicyForRoute)
-	if len(seen) != 6 {
-		t.Fatalf("want 6 distinct reasons, got %d", len(seen))
+	if len(seen) != 7 {
+		t.Fatalf("want 7 distinct reasons, got %d", len(seen))
 	}
 }
 
@@ -233,6 +244,7 @@ func TestUnreachedPredicatesAreAbsentNotPassed(t *testing.T) {
 		stubGate{deployed: true, accepted: false}, // refuses, second in order
 		stubTiers{includes: true},
 		stubMeter{},
+		nil,
 		stubGraph{called: &graphCalls},
 	)}
 
@@ -263,7 +275,7 @@ func TestUndeclaredAxesDoNotRun(t *testing.T) {
 	p := &Pipeline{Evaluators: StandardEvaluators(
 		stubGate{deployed: true, accepted: false}, // would refuse if it ran
 		stubTiers{includes: false},                // would refuse if it ran
-		stubMeter{spent: true},                    // would refuse if it ran
+		stubMeter{spent: true}, nil,               // would refuse if it ran
 		stubGraph{called: &graphCalls},
 	)}
 
@@ -354,7 +366,7 @@ func TestUnauthenticatedRefusalRecordsNoSubject(t *testing.T) {
 // Not deployed permits and says so: not a whole-API 403, not a hidden fail-open.
 func TestConsentNotDeployedPermitsVisibly(t *testing.T) {
 	p := &Pipeline{Evaluators: StandardEvaluators(
-		stubGate{deployed: false}, stubTiers{includes: true}, stubMeter{}, stubGraph{},
+		stubGate{deployed: false}, stubTiers{includes: true}, stubMeter{}, nil, stubGraph{},
 	)}
 	d := p.Authorize(context.Background(), request(fullRule()))
 	if d.Outcome != Permit {
@@ -378,7 +390,7 @@ func TestConsentNotDeployedPermitsVisibly(t *testing.T) {
 func TestMachinePassesConsentExplicitly(t *testing.T) {
 	p := &Pipeline{Evaluators: StandardEvaluators(
 		stubGate{deployed: true, accepted: false}, // would refuse a person
-		stubTiers{includes: true}, stubMeter{}, stubGraph{},
+		stubTiers{includes: true}, stubMeter{}, nil, stubGraph{},
 	)}
 	req := request(fullRule())
 	req.Subject = Machine("11111111-2222-3333-4444-555555555555", "org-a")
@@ -407,7 +419,7 @@ func TestOperatorStillNeedsConsent(t *testing.T) {
 
 	refusing := &Pipeline{Evaluators: StandardEvaluators(
 		stubGate{deployed: true, accepted: false},
-		stubTiers{includes: false}, stubMeter{spent: true}, stubGraph{err: errors.New("down")},
+		stubTiers{includes: false}, stubMeter{spent: true}, nil, stubGraph{err: errors.New("down")},
 	)}
 	if d := refusing.Authorize(context.Background(), req); d.Outcome == Permit || d.Reason != ReasonConsentRequired {
 		t.Fatalf("operator without consent: outcome = %s (%s), want refused for %s", d.Outcome, d.Reason, ReasonConsentRequired)
@@ -415,7 +427,7 @@ func TestOperatorStillNeedsConsent(t *testing.T) {
 
 	accepted := &Pipeline{Evaluators: StandardEvaluators(
 		stubGate{deployed: true, accepted: true},
-		stubTiers{includes: false}, stubMeter{spent: true}, stubGraph{err: errors.New("down")},
+		stubTiers{includes: false}, stubMeter{spent: true}, nil, stubGraph{err: errors.New("down")},
 	)}
 	d := accepted.Authorize(context.Background(), req)
 	if d.Outcome != Permit || d.Reason != ReasonOperatorOverride {
@@ -438,9 +450,39 @@ func TestOnlyDependencyFailuresAreUnavailable(t *testing.T) {
 
 	broken := &Pipeline{Evaluators: StandardEvaluators(
 		stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{},
+		nil,
 		stubGraph{err: errors.New("connection refused")},
 	)}
 	if d := broken.Authorize(context.Background(), request(fullRule())); d.Outcome != Unavailable {
 		t.Errorf("graph transport failure: outcome = %s, want unavailable", d.Outcome)
+	}
+}
+
+// A grant is its own refusal: an org on any tier can lack it, and the client
+// offers the add-on rather than an upgrade. A lookup that fails admits, as the
+// tier gate does, so a blip never locks paying orgs out.
+func TestGrantRequired(t *testing.T) {
+	rule := fullRule()
+	rule.Grant = "frameworks"
+	for _, tc := range []struct {
+		name   string
+		grants Grants
+		want   Outcome
+		reason string
+	}{
+		{"held", stubGrants{held: true}, Permit, ""},
+		{"not held", stubGrants{}, Refuse, ReasonGrantRequired},
+		{"lookup failed", stubGrants{err: errors.New("db down")}, Permit, ""},
+		{"no grant source", nil, Permit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Pipeline{Evaluators: StandardEvaluators(
+				stubGate{deployed: true, accepted: true}, stubTiers{includes: true}, stubMeter{}, tc.grants, stubGraph{},
+			)}
+			d := p.Authorize(context.Background(), request(rule))
+			if d.Outcome != tc.want || (tc.reason != "" && d.Reason != tc.reason) {
+				t.Fatalf("outcome = %s (%s), want %s (%s)", d.Outcome, d.Reason, tc.want, tc.reason)
+			}
+		})
 	}
 }

@@ -67,6 +67,10 @@ type Rule struct {
 	Tier string
 	// Quota names a metered capability; "" declares no meter.
 	Quota string
+	// Grant names a per-org grant the caller's org must hold ("frameworks");
+	// "" means none. Unlike Tier it is not a slice of the product but one part
+	// sold on its own, so an org can hold it on any tier.
+	Grant string
 	// Consent requires acceptance of current terms.
 	Consent bool
 	// Relation is the relationship required on the resource; "" declares no

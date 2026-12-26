@@ -2,7 +2,11 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +30,9 @@ func StepUpScopeParam() string { return oidc.ScopeOpenID + " profile federated:i
 // DexClient never sends a token back: sign-out is local, the ID token read once.
 type DexClient interface {
 	Exchange(ctx context.Context, code, verifier string) (*TokenSet, error)
+	// TokenExchange trades an upstream ID token the connector verifies for
+	// an ID token of this client (RFC 8693).
+	TokenExchange(ctx context.Context, subjectToken, connectorID string) (*TokenSet, error)
 	ValidateIDToken(ctx context.Context, raw string) (*IDTokenClaims, error)
 }
 
@@ -51,6 +58,9 @@ type IDTokenClaims struct {
 	ConnectorID    string
 	UpstreamUserID string
 	Username       string
+	// Groups are the upstream's groups, present only when the flow asked for
+	// the "groups" scope.
+	Groups []string
 }
 
 // OIDCDexClient discovers lazily: an embedded issuer is still starting when the
@@ -117,6 +127,54 @@ func (c *OIDCDexClient) Exchange(ctx context.Context, code, verifier string) (*T
 	return &TokenSet{IDToken: rawID, Expiry: expiry}, nil
 }
 
+// TokenExchange asks for an ID token, so the result validates exactly as a
+// code exchange's does.
+func (c *OIDCDexClient) TokenExchange(ctx context.Context, subjectToken, connectorID string) (*TokenSet, error) {
+	if err := c.ensureProvider(ctx); err != nil {
+		return nil, err
+	}
+	const idTokenType = "urn:ietf:params:oauth:token-type:id_token" // #nosec G101 -- an RFC 8693 URN, not a credential
+	form := url.Values{
+		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
+		"subject_token":        {subjectToken},
+		"subject_token_type":   {idTokenType},
+		"requested_token_type": {idTokenType},
+		"connector_id":         {connectorID},
+		"scope":                {BrowserScopeParam()},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.provider.Endpoint().TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(url.QueryEscape(c.clientID), url.QueryEscape(c.clientSecret))
+	resp, err := oauth2HTTPClient(ctx).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("dex client: token exchange: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("dex client: token exchange refused: %s", resp.Status)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || out.AccessToken == "" {
+		return nil, fmt.Errorf("dex client: token exchange: no token in response")
+	}
+	return &TokenSet{IDToken: out.AccessToken, Expiry: time.Now().Add(time.Duration(out.ExpiresIn) * time.Second)}, nil
+}
+
+// oauth2HTTPClient honours a client the host put on ctx for oauth2, as the
+// code exchange does.
+func oauth2HTTPClient(ctx context.Context) *http.Client {
+	if c, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && c != nil {
+		return c
+	}
+	return http.DefaultClient
+}
+
 // ValidateIDToken verifies the raw ID token JWT and extracts claims.
 func (c *OIDCDexClient) ValidateIDToken(ctx context.Context, raw string) (*IDTokenClaims, error) {
 	if err := c.ensureProvider(ctx); err != nil {
@@ -127,12 +185,13 @@ func (c *OIDCDexClient) ValidateIDToken(ctx context.Context, raw string) (*IDTok
 		return nil, fmt.Errorf("dex client: ID token verification failed: %w", err)
 	}
 	var claims struct {
-		Subject         string `json:"sub"`
-		Nonce           string `json:"nonce"`
-		Email           string `json:"email"`
-		EmailVerified   bool   `json:"email_verified"`
-		Name            string `json:"name"`
-		Username        string `json:"preferred_username"`
+		Subject         string   `json:"sub"`
+		Nonce           string   `json:"nonce"`
+		Email           string   `json:"email"`
+		EmailVerified   bool     `json:"email_verified"`
+		Name            string   `json:"name"`
+		Username        string   `json:"preferred_username"`
+		Groups          []string `json:"groups"`
 		FederatedClaims struct {
 			ConnectorID string `json:"connector_id"`
 			UserID      string `json:"user_id"`
@@ -155,6 +214,7 @@ func (c *OIDCDexClient) ValidateIDToken(ctx context.Context, raw string) (*IDTok
 		ConnectorID:    claims.FederatedClaims.ConnectorID,
 		UpstreamUserID: claims.FederatedClaims.UserID,
 		Username:       claims.Username,
+		Groups:         claims.Groups,
 	}, nil
 }
 

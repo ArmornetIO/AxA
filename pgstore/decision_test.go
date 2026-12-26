@@ -93,3 +93,73 @@ func TestActionCarriesThePatternNotTheRawPath(t *testing.T) {
 		t.Fatal("the pattern lost its parameter, which means a raw path was stored")
 	}
 }
+
+// A tenant read that lost its org must refuse, not widen to every org.
+func TestOrgBoundReadsRefuseWithoutAnOrg(t *testing.T) {
+	s := NewDecisionStore(nil, nil, nil)
+	if _, err := s.SubjectInOrg(t.Context(), "", access.Person("u1", ""), time.Time{}, 10); !errors.Is(err, ErrNoOrg) {
+		t.Fatalf("SubjectInOrg with no org: err = %v, want ErrNoOrg", err)
+	}
+	if _, err := s.ResourceInOrg(t.Context(), "", access.Resource{Type: "vendor", ID: "v1"}, time.Time{}, 10); !errors.Is(err, ErrNoOrg) {
+		t.Fatalf("ResourceInOrg with no org: err = %v, want ErrNoOrg", err)
+	}
+}
+
+// One subject acting in two orgs, and both orgs' subjects touching one
+// resource id: each org reads only the rows linked to it.
+func TestOrgBoundReadsNeverAnswerAnotherOrg(t *testing.T) {
+	db := openTestDB(t)
+	s := NewDecisionStore(db, nil, nil)
+	ctx := t.Context()
+	suffix := time.Now().Format("150405.000000000")
+	orgA, orgB := "org-a-"+suffix, "org-b-"+suffix
+	shared := access.Resource{Type: "vendor", ID: "vendor-" + suffix}
+	now := time.Now().UTC()
+
+	write := func(id, org string, sub access.Subject, outcome access.Outcome) {
+		t.Helper()
+		sub.OrgID = org
+		d := access.Decision{ID: id + suffix, Subject: &sub, Resource: shared, Outcome: outcome, Reason: "r", At: now}
+		if err := s.Write(ctx, d); err != nil {
+			t.Fatalf("write %s: %v", id, err)
+		}
+		t.Cleanup(func() { db.Exec(`DELETE FROM access_decisions WHERE id = $1`, d.ID) })
+	}
+	person := access.Person("person-"+suffix, "")
+	write("a-permit-", orgA, person, access.Permit)
+	write("a-deny-", orgA, person, access.Refuse)
+	write("b-permit-", orgB, person, access.Permit)
+	write("b-agent-", orgB, access.Machine("agent-"+suffix, ""), access.Refuse)
+
+	since := now.Add(-time.Minute)
+	for _, tc := range []struct {
+		name string
+		read func(org string) ([]access.Decision, error)
+	}{
+		{"by subject", func(org string) ([]access.Decision, error) {
+			return s.SubjectInOrg(ctx, org, person, since, 50)
+		}},
+		{"by resource", func(org string) ([]access.Decision, error) {
+			return s.ResourceInOrg(ctx, org, shared, since, 50)
+		}},
+	} {
+		got, err := tc.read(orgA)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("%s for org A: %d rows, want A's permit and refusal only", tc.name, len(got))
+		}
+		for _, d := range got {
+			if d.Subject == nil || d.Subject.OrgID != orgA {
+				t.Fatalf("%s for org A returned %+v", tc.name, d)
+			}
+		}
+	}
+
+	// A machine and a person never share a history, even under one id.
+	got, err := s.SubjectInOrg(ctx, orgB, access.Machine(person.ID, ""), since, 50)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("machine read of a person's id: %d rows, err %v", len(got), err)
+	}
+}

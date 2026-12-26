@@ -74,6 +74,9 @@ type Client struct {
 	ClientSecret string
 	// Scopes requested. Defaults to openid when empty.
 	Scopes []string
+	// Params are extension parameters sent with the authorization request
+	// (RFC 8628 §3.1), e.g. the hostname axa/enroll shows its approver.
+	Params url.Values
 
 	HTTPClient *http.Client
 
@@ -132,6 +135,9 @@ func (c *Client) Authorize(ctx context.Context) (Authorization, error) {
 	if c.ClientSecret != "" {
 		form.Set("client_secret", c.ClientSecret)
 	}
+	for k, v := range c.Params {
+		form[k] = v
+	}
 
 	body, _, err := c.post(ctx, "/device/code", form)
 	if err != nil {
@@ -153,6 +159,13 @@ func (c *Client) Authorize(ctx context.Context) (Authorization, error) {
 // (slow_down), because polling faster than told is how a client gets itself
 // rate-limited or blocked.
 func (c *Client) Wait(ctx context.Context, auth Authorization) (Token, error) {
+	var tok Token
+	return tok, c.WaitJSON(ctx, auth, &tok)
+}
+
+// WaitJSON is Wait for a grant whose success is not a token response, such as
+// axa/enroll's client credentials; out receives the success body.
+func (c *Client) WaitJSON(ctx context.Context, auth Authorization, out any) error {
 	interval := c.pollBase(auth)
 
 	// Bound the wait by the code's own lifetime — polling a code the server has
@@ -175,14 +188,17 @@ func (c *Client) Wait(ctx context.Context, auth Authorization) (Token, error) {
 	for {
 		body, status, err := c.post(ctx, "/token", form)
 		if err != nil {
-			return Token{}, err
+			// The code can lapse mid-poll as well as between polls.
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return ErrExpired
+			}
+			return err
 		}
 		if status == http.StatusOK {
-			var tok Token
-			if err := json.Unmarshal(body, &tok); err != nil {
-				return Token{}, fmt.Errorf("deviceauth: parse token response: %w", err)
+			if err := json.Unmarshal(body, out); err != nil {
+				return fmt.Errorf("deviceauth: parse token response: %w", err)
 			}
-			return tok, nil
+			return nil
 		}
 
 		switch oauthError(body) {
@@ -192,11 +208,11 @@ func (c *Client) Wait(ctx context.Context, auth Authorization) (Token, error) {
 			// The server is telling us to back off.
 			interval += c.slowDownStep()
 		case "access_denied":
-			return Token{}, ErrAccessDenied
+			return ErrAccessDenied
 		case "expired_token":
-			return Token{}, ErrExpired
+			return ErrExpired
 		default:
-			return Token{}, fmt.Errorf("deviceauth: token exchange failed (%d): %s", status, truncate(body))
+			return fmt.Errorf("deviceauth: token exchange failed (%d): %s", status, truncate(body))
 		}
 
 		select {
@@ -204,9 +220,9 @@ func (c *Client) Wait(ctx context.Context, auth Authorization) (Token, error) {
 			// A deadline here means the code lapsed, which is a distinct and
 			// actionable outcome — not a generic cancellation.
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return Token{}, ErrExpired
+				return ErrExpired
 			}
-			return Token{}, ctx.Err()
+			return ctx.Err()
 		case <-time.After(interval):
 		}
 	}

@@ -38,7 +38,7 @@ Open http://localhost:8081, press **Sign in**, then **GET /api/hello**.
 
 | Variable | Default |
 |---|---|
-| `DATABASE_URL` | `postgres://postgres:identity@localhost:5433/identity?sslmode=disable` |
+| `DATABASE_URL` | `postgres://postgres:axa@localhost:5433/axa?sslmode=disable` |
 | `BASE_URL` | `http://localhost:8081` — the origin the browser sees |
 | `ADDR` | `BASE_URL`'s port — set it when a proxy owns `BASE_URL` |
 

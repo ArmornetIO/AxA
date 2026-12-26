@@ -489,6 +489,18 @@ func (r responseTest) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.now = func() time.Time { return now }
+	// The signing certificate is checked at an instant it is valid for: the
+	// fixtures' certificates expire, and the test is not about the day it
+	// runs on.
+	caPEM, err := os.ReadFile(r.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if block, _ := pem.Decode(caPEM); block != nil {
+		if ca, err := x509.ParseCertificate(block.Bytes); err == nil {
+			conn.validator.Clock = dsig.NewFakeClockAt(ca.NotBefore.Add(time.Minute))
+		}
+	}
 	resp, err := os.ReadFile(r.respFile)
 	if err != nil {
 		t.Fatal(err)

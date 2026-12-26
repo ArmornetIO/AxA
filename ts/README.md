@@ -15,10 +15,10 @@ package. The alias points at this directory and the host's own bundler compiles
 the files as if they were its own:
 
 ```js
-// svelte.config.js
+// vite.config.ts, inside sveltekit({ ... })
 alias: {
-  axa: path.resolve(__dirname, '../axa/ts'),
-  'axa/*': path.resolve(__dirname, '../axa/ts/*')
+  axa: path.resolve(import.meta.dirname, '../axa/ts'),
+  'axa/*': path.resolve(import.meta.dirname, '../axa/ts/*')
 }
 ```
 
@@ -45,9 +45,9 @@ here rather than imported across the boundary, for the same reason.
 | `session.ts` | `/api/auth/*` — session read, authorize, signup, callback, logout, memberships, org/invite lookup |
 | `returnTo.ts` | the post-sign-in destination across the IdP round trip, same-origin only |
 | `seenBefore.ts` | what this browser already told us (signed in before, last workspace) — never authority |
-| `connectors.ts` | org connector CRUD + connection test |
-| `invites.ts` | invite create/list/revoke, plus `inviteStatus` / `inviteLink` |
-| `tokens.ts` | personal access tokens |
+| `connectors.ts` | org connector CRUD, turning a global off, connection test (`web.Admin`) |
+| `invites.ts` | invite create/list/revoke, plus `inviteStatus` / `inviteBindingError` / `inviteLink` (`web.Admin`) |
+| `tokens.ts` | personal access tokens (`web.Admin`) |
 | `index.ts` | barrel re-export |
 
 ## Configuration
@@ -65,7 +65,9 @@ setCSRFHeader('x-example-csrf');
 
 setTransportHooks({
   beforeRequest: (ctx) => { /* dev latency hold, tracing, … */ },
-  onFailure: (ctx, f) => { if (f.code === 'legal_acceptance_required') goto(ROUTES.onboarding); }
+  onFailure: (ctx, f) => { if (f.code === 'legal_acceptance_required') goto(ROUTES.onboarding); },
+  // Answer a request locally (preview or demo fixtures); undefined sends it.
+  respond: (ctx) => fixtures[`${ctx.method} ${ctx.path}`]
 });
 ```
 

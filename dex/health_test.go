@@ -55,7 +55,7 @@ func initialisedServer(t *testing.T, conns []dexstorage.Connector) *Server {
 		t.Fatalf("dex server init: %v", err)
 	}
 
-	srv.b.initialise(dexSrv, stor, newSecretResolver())
+	srv.b.initialise(dexSrv, stor, newSecretResolver(), sig)
 	return srv
 }
 

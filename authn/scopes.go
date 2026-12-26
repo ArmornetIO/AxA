@@ -1,6 +1,9 @@
 package authn
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Org roles used for PAT scope entitlement. These mirror the org role chain
 // (owner ⇒ admin ⇒ member); god_admin is the platform superuser.
@@ -11,84 +14,27 @@ const (
 	RoleGodAdmin = "god_admin"
 )
 
-// KnownScopes is the canonical catalog of PAT scopes the platform recognizes.
-// It is the single source of truth for both the issuance allowlist and the
-// scope picker offered by the UI.
-var KnownScopes = []string{
-	"vendors:read",
-	"vendors:write",
-	"assessment:read",
-	"assessment:write",
-	"dns:read",
-	"dns:admin",
-	"proxies:read",
-	"proxies:admin",
-	"risk:read",
-	"risk:write",
-	"risk:approve",
-	"integrations:read",
-	"integrations:write",
-	"notifications:read",
-	"tokens:manage",
-	// Agents, their credentials, configs and models: the agent and identity
-	// client commands of the CLI, for automation that deploys agents.
-	"agents:read",
-	"agents:write",
-	"repos:read",
-	"repos:write",
-	"codebase:read",
-	"codebase:write",
-	"docs:read",
-	"docs:write",
-	"editor:read",
-	"editor:write",
-	"posture:read",
-	"posture:write",
-	"threat:read",
-	"threat:write",
-	"findings:read",
-	"findings:write",
-	"webhooks:read",
-	"webhooks:write",
-	// Secret rotation runbooks and runs; no secret value passes through these
-	// routes, and a started rotation still waits on its named approvers.
-	"secrets:read",
-	"secrets:rotate",
-	"scada:read",
-	"scada:write",
-	"jobboard:read",
-	"jobboard:write",
-	// The org's settings and its members, read only: renaming the org, sign-in
-	// connectors, the domain allowlist and membership are a signed-in person's.
-	"org:read",
-	"members:read",
-}
+// ScopeCatalog is the scopes a host's personal access tokens may carry. The
+// host declares it, because scopes name the host's features; this package
+// only applies the rule for who may grant which.
+type ScopeCatalog []string
 
-// IsKnownScope reports whether s is a recognized PAT scope.
-func IsKnownScope(s string) bool {
-	for _, k := range KnownScopes {
-		if k == s {
-			return true
-		}
-	}
-	return false
-}
+// Known reports whether s is in the catalog.
+func (c ScopeCatalog) Known(s string) bool { return slices.Contains(c, s) }
 
-// GrantableScopes returns the scopes a caller holding the given org role may
-// grant to a personal access token. Capability attenuation: a PAT's authority
-// can never exceed the issuing user's own authority.
+// Grantable returns the scopes a caller holding role may give a token. A
+// token's authority never exceeds its issuer's:
 //
-//   - owner / admin / god_admin: any known scope.
-//   - member: read-only scopes (suffix ":read") — no write, admin, or
-//     token-management scopes.
-//   - any other/unknown role: nothing (fail closed).
-func GrantableScopes(role string) []string {
+//   - owner / admin / god_admin: every scope.
+//   - member: read-only scopes (suffix ":read").
+//   - any other role: nothing.
+func (c ScopeCatalog) Grantable(role string) []string {
 	switch role {
 	case RoleOwner, RoleAdmin, RoleGodAdmin:
-		return append([]string(nil), KnownScopes...)
+		return slices.Clone([]string(c))
 	case RoleMember:
 		var out []string
-		for _, s := range KnownScopes {
+		for _, s := range c {
 			if strings.HasSuffix(s, ":read") {
 				out = append(out, s)
 			}
@@ -100,23 +46,16 @@ func GrantableScopes(role string) []string {
 }
 
 // CanGrant reports whether a caller with role may grant scope.
-func CanGrant(role, scope string) bool {
-	for _, s := range GrantableScopes(role) {
-		if s == scope {
-			return true
-		}
-	}
-	return false
+func (c ScopeCatalog) CanGrant(role, scope string) bool {
+	return slices.Contains(c.Grantable(role), scope)
 }
 
-// DisallowedScopes returns the subset of requested scopes that a caller with
-// role may NOT grant — either because the scope exceeds the role's entitlement
-// or because it is not a known scope. An empty result means the request is fully
-// within the caller's authority.
-func DisallowedScopes(role string, requested []string) []string {
+// Disallowed returns the requested scopes a caller with role may not grant,
+// because the scope exceeds the role or is not in the catalog.
+func (c ScopeCatalog) Disallowed(role string, requested []string) []string {
 	var bad []string
 	for _, s := range requested {
-		if !CanGrant(role, s) {
+		if !c.CanGrant(role, s) {
 			bad = append(bad, s)
 		}
 	}

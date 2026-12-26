@@ -36,7 +36,7 @@ func retrySerialization(ctx context.Context, fn func() error) error {
 			return err
 		}
 		// Jittered, so the transactions that collided do not collide again.
-		backoff := time.Duration(attempt) * time.Duration(1+rand.IntN(5)) * time.Millisecond
+		backoff := time.Duration(attempt) * time.Duration(1+rand.IntN(5)) * time.Millisecond // #nosec G404 -- retry jitter, not a security decision
 		select {
 		case <-ctx.Done():
 			return err

@@ -33,10 +33,13 @@ const (
 	// TokenPrefixInvite marks a single-use invite a host hands out by link,
 	// such as an admission invite.
 	TokenPrefixInvite = "anet_invite_"
-	tokenBodyLen      = 32 // base32 chars after the prefix
+	// TokenPrefixSCIM marks an org's directory credential: it acts for the
+	// org, not a person, so deprovisioning whoever minted it never stops it.
+	TokenPrefixSCIM = "anet_scim_" // #nosec G101 -- a token prefix, not a token
+	tokenBodyLen    = 32           // base32 chars after the prefix
 )
 
-var tokenPrefixes = []string{TokenPrefixUser, TokenPrefixAgent, TokenPrefixMagic, TokenPrefixInvite}
+var tokenPrefixes = []string{TokenPrefixUser, TokenPrefixAgent, TokenPrefixMagic, TokenPrefixInvite, TokenPrefixSCIM}
 
 // GenerateToken returns a freshly minted token of the given prefix plus 32
 // crockford-style base32 characters of entropy (160 bits). The returned value

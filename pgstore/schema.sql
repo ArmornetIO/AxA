@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS organization_users (
     -- HOST: an opaque label to identity. The vocabulary and what each role
     -- permits are the host's policy, enforced above this layer.
     role       text NOT NULL DEFAULT 'member',
+    -- Who wrote the row. A directory changes only rows of its own mode's
+    -- source, so a local row survives every push until a cut-over takes it.
+    source     text NOT NULL DEFAULT 'local' CHECK (source IN ('local', 'claims', 'scim')),
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, user_id)
 );
@@ -115,6 +118,22 @@ CREATE TABLE IF NOT EXISTS magic_link (
 -- Partial: only live links are ever looked up, so consumed ones stay out of the
 -- index entirely.
 CREATE INDEX IF NOT EXISTS idx_magic_link_prefix ON magic_link (prefix) WHERE consumed_at IS NULL;
+
+-- client_enrollments: a machine waiting for a person to approve its device
+-- code (package enroll).
+--
+-- id is sha256(device_code), so a leaked row cannot be polled for the secret.
+-- org_id is NULL until approval; that is the pending state. sealed holds the
+-- hostname and, once approved, the minted credentials, under the host's
+-- ConfigSealer. The row is deleted on pickup, and expired rows on the next insert.
+CREATE TABLE IF NOT EXISTS client_enrollments (
+    id         text NOT NULL PRIMARY KEY,
+    user_code  text NOT NULL UNIQUE,
+    org_id     text,                                       -- HOST: opaque to identity
+    sealed     bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
 
 -- personal_access_tokens: credentials a user issues for a CLI or an agent.
 --
@@ -503,3 +522,132 @@ CREATE INDEX IF NOT EXISTS idx_access_decisions_at
 CREATE INDEX IF NOT EXISTS idx_access_decisions_correlation
     ON access_decisions (correlation_key, decided_at DESC)
     WHERE correlation_key IS NOT NULL;
+
+-- org_directories: who decides an org's memberships (package directory). No
+-- row reads as mode off and default role member.
+--
+-- index_key is 32 random bytes under the host's ConfigSealer: the HMAC key of
+-- every SCIM index in the org. Random per org, so one email indexes differently
+-- in two orgs and a leaked database links nobody across tenants.
+CREATE TABLE IF NOT EXISTS org_directories (
+    org_id       text NOT NULL PRIMARY KEY REFERENCES organizations (id) ON DELETE CASCADE,
+    mode         text NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'claims', 'scim')),
+    -- HOST: a role from the host's vocabulary; '' is none, NULL the host's
+    -- lowest role.
+    default_role text,
+    index_key    bytea NOT NULL,
+    created_at   timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at   timestamp with time zone NOT NULL DEFAULT now()
+);
+
+-- scim_tokens: an org's directory credential. argon2id hash only; prefix
+-- narrows the lookup as for personal access tokens. One live token per org.
+CREATE TABLE IF NOT EXISTS scim_tokens (
+    id           uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id       text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    prefix       text NOT NULL,
+    token_hash   text NOT NULL,
+    created_at   timestamp with time zone NOT NULL DEFAULT now(),
+    last_used_at timestamp with time zone,
+    revoked_at   timestamp with time zone
+);
+CREATE INDEX IF NOT EXISTS idx_scim_tokens_prefix ON scim_tokens (prefix) WHERE revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scim_tokens_live ON scim_tokens (org_id) WHERE revoked_at IS NULL;
+
+-- scim_users: what the org's IdP pushed. Every attribute that names a person
+-- is in sealed; the *_index columns are keyed HMACs for SCIM's eq filters.
+-- user_id is the person, set at the first sign-in through the org's own
+-- connector with a verified address that matches.
+CREATE TABLE IF NOT EXISTS scim_users (
+    id                uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id            text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    user_name_index   text NOT NULL,
+    external_id_index text NOT NULL DEFAULT '',
+    active            boolean NOT NULL DEFAULT true,
+    user_id           uuid REFERENCES users (id) ON DELETE SET NULL,
+    sealed            bytea NOT NULL,
+    created_at        timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at        timestamp with time zone NOT NULL DEFAULT now(),
+    UNIQUE (org_id, user_name_index)
+);
+CREATE INDEX IF NOT EXISTS idx_scim_users_external ON scim_users (org_id, external_id_index);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scim_users_person ON scim_users (org_id, user_id) WHERE user_id IS NOT NULL;
+
+-- scim_groups: role is the org admin's mapping by our id, so a rename upstream
+-- keeps it. NULL is unmapped.
+CREATE TABLE IF NOT EXISTS scim_groups (
+    id                 uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id             text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    display_name_index text NOT NULL,
+    external_id_index  text NOT NULL DEFAULT '',
+    role               text,                                -- HOST: a role from its vocabulary
+    sealed             bytea NOT NULL,
+    created_at         timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at         timestamp with time zone NOT NULL DEFAULT now(),
+    UNIQUE (org_id, display_name_index)
+);
+
+-- scim_group_members carries no org_id: every insert selects both ids under
+-- one org, so a member from another org is never added.
+CREATE TABLE IF NOT EXISTS scim_group_members (
+    group_id     uuid NOT NULL REFERENCES scim_groups (id) ON DELETE CASCADE,
+    scim_user_id uuid NOT NULL REFERENCES scim_users (id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, scim_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scim_group_members_user ON scim_group_members (scim_user_id);
+
+-- agent_client_registry: which org an agent client belongs to, and who issued
+-- its current secret. The broker's client row has no org a host can rely on
+-- (its own lookups read clients with none), so this row is the binding: a
+-- client with no row here is managed by nobody.
+--
+-- No foreign key to the broker's clients table: that table is another
+-- package's schema, and a host may apply the two in either order. The row is
+-- written and removed with the client by clients.Minter.
+CREATE TABLE IF NOT EXISTS agent_client_registry (
+    client_id  text NOT NULL PRIMARY KEY,
+    org_id     text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    issued_by  uuid REFERENCES users (id) ON DELETE SET NULL,
+    issued_at  timestamp with time zone NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_client_registry_org ON agent_client_registry (org_id);
+
+-- agent_workload_bindings: an account in an org's own OIDC connector that may
+-- sign in as one agent client, with no secret. (connector, subject) is unique:
+-- one upstream identity is one agent.
+--
+-- Like agent_client_registry, no foreign keys into the broker's tables: rows
+-- are removed with their client (ClientRegistry.Forget) and their connector
+-- (OrgStore.DeleteOrgConnector).
+CREATE TABLE IF NOT EXISTS agent_workload_bindings (
+    id           uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id       text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    client_id    text NOT NULL,
+    connector_id text NOT NULL,
+    subject      text NOT NULL CHECK (octet_length(subject) BETWEEN 1 AND 512),
+    audience     text NOT NULL CHECK (octet_length(audience) BETWEEN 1 AND 512),
+    created_by   uuid REFERENCES users (id) ON DELETE SET NULL,
+    created_at   timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT agent_workload_bindings_connector_subject_key UNIQUE (connector_id, subject)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_workload_bindings_org ON agent_workload_bindings (org_id);
+CREATE INDEX IF NOT EXISTS idx_agent_workload_bindings_client ON agent_workload_bindings (client_id);
+
+-- agent_client_secret_off: the client's secret was discarded, so it signs in
+-- only through a workload binding until a new secret is issued.
+CREATE TABLE IF NOT EXISTS agent_client_secret_off (
+    client_id   text NOT NULL PRIMARY KEY,
+    org_id      text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    disabled_by uuid REFERENCES users (id) ON DELETE SET NULL,
+    disabled_at timestamp with time zone NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_client_secret_off_org ON agent_client_secret_off (org_id);
+
+-- org_agent_signin: an org's own cap on the life of an exchanged agent token.
+-- No row means the host's cap applies.
+CREATE TABLE IF NOT EXISTS org_agent_signin (
+    org_id                     text NOT NULL PRIMARY KEY REFERENCES organizations (id) ON DELETE CASCADE,
+    workload_token_ttl_seconds integer NOT NULL CHECK (workload_token_ttl_seconds > 0),
+    updated_by                 uuid REFERENCES users (id) ON DELETE SET NULL,
+    updated_at                 timestamp with time zone NOT NULL DEFAULT now()
+);

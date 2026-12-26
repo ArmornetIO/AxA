@@ -28,11 +28,13 @@ type Result struct {
 	SetCookies []*http.Cookie
 }
 
-// Identity is who the upstream says this is. The subject and nothing else —
-// this module stores no PII, and an email is neither stable nor needed.
+// Identity is who the upstream says this is. This module stores none of it;
+// Email and Groups are carried only into a signed credential an app reads.
 type Identity struct {
 	Subject     string
 	ConnectorID string
+	Email       string
+	Groups      []string
 }
 
 // Broker runs the round trip against the upstream provider.

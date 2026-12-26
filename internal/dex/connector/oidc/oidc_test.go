@@ -851,7 +851,9 @@ func setupServer(tok map[string]interface{}, idTokenDesired bool) (*httptest.Ser
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(&map[string]interface{}{
 			"keys": []map[string]interface{}{{
-				"alg": jwk.Algorithm,
+				// A JWS alg, not the key type: go-oidc v3.21 skips keys
+				// advertising an alg it does not support.
+				"alg": string(jose.RS256),
 				"kty": jwk.Algorithm,
 				"kid": jwk.KeyID,
 				"n":   n(&key.PublicKey),

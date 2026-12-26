@@ -3,6 +3,7 @@ package dex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	dexstorage "github.com/ArmornetIO/axa/internal/dex/storage"
 	healthpkg "github.com/ArmornetIO/ota/health"
 	"github.com/coreos/go-oidc/v3/oidc"
+	"go.opentelemetry.io/otel/metric"
 )
 
 type Config struct {
@@ -62,14 +64,75 @@ type Config struct {
 	// upstream sign-in alone grants a code. Approvals are sealed with
 	// ConfigSealer; without one every device sign-in is refused.
 	DeviceApprover func(r *http.Request) string
+
+	// ConnectorWait is how long Start keeps trying when every stored connector
+	// fails to open. The usual cause is start order: an IdP that is still
+	// booting. One failing connector among several never waits.
+	ConnectorWait ConnectorWait
+
+	// Workload decides whether an agent's org-IdP token signs in as the agent
+	// client it names. It is called once per exchange, failures
+	// included, so the host can audit every attempt. On a yes it returns the
+	// org's own cap (0 = none), applied under WorkloadTokenTTL. Nil = exchange
+	// off.
+	Workload func(ctx context.Context, a WorkloadAttempt) (orgCap time.Duration, err error)
+
+	// WorkloadGroups picks the groups an exchanged agent token carries: the
+	// verified upstream ones in the attempt, or ones the host looks up in the
+	// org's directory. The host picks because an org's IdP chooses those
+	// strings, and whatever is carried is mapped to relations: copied blind,
+	// an org could name another org's group. An error refuses the exchange,
+	// because a token short of its groups reads as a permissions bug. Nil
+	// carries none.
+	WorkloadGroups func(ctx context.Context, a WorkloadAttempt) ([]string, error)
+
+	// WorkloadTokenTTL caps an exchanged token's life, so disabling a workload
+	// in the org's IdP cuts its agent off within it. Must be > 0 and
+	// <= IDTokensValidFor when Workload is set.
+	WorkloadTokenTTL time.Duration
+
+	// MCP makes the broker the authorization server for MCP clients
+	// (mcpauth.go). The zero value leaves it off.
+	MCP MCPConfig
+
+	// Meter receives the workload exchange's metrics and Dex's own dex.auth.*
+	// ones, which are dead without it. Nil = noop.
+	Meter metric.Meter
+	// MetricPrefix names the workload metrics ("<prefix>.workload.…") and
+	// their tracer, so a host's dashboards keep its own names. Empty is
+	// DefaultMetricPrefix.
+	MetricPrefix string
+}
+
+// ConnectorWait is a retry with exponential backoff under a hard timeout.
+type ConnectorWait struct {
+	// Timeout is the longest Start waits in total before failing. Defaults to
+	// 2m; negative fails on the first attempt.
+	Timeout time.Duration
+	// Initial is the first delay, doubled after each attempt. Defaults to 1s.
+	Initial time.Duration
+	// Max caps a single delay. Defaults to 15s.
+	Max time.Duration
 }
 
 func (c *Config) setDefaults() {
+	if c.ConnectorWait.Timeout == 0 {
+		c.ConnectorWait.Timeout = 2 * time.Minute
+	}
+	if c.ConnectorWait.Initial <= 0 {
+		c.ConnectorWait.Initial = time.Second
+	}
+	if c.ConnectorWait.Max <= 0 {
+		c.ConnectorWait.Max = 15 * time.Second
+	}
 	if c.RotateKeysAfter == 0 {
 		c.RotateKeysAfter = 6 * time.Hour
 	}
 	if c.IDTokensValidFor == 0 {
 		c.IDTokensValidFor = 24 * time.Hour
+	}
+	if c.MetricPrefix == "" {
+		c.MetricPrefix = DefaultMetricPrefix
 	}
 }
 
@@ -80,6 +143,10 @@ func (c *Config) validate() error {
 	if c.IDTokensValidFor > 0 && c.RotateKeysAfter > 0 && c.IDTokensValidFor < c.RotateKeysAfter {
 		return fmt.Errorf("dex: IDTokensValidFor (%v) must be >= RotateKeysAfter (%v) to avoid premature token expiry",
 			c.IDTokensValidFor, c.RotateKeysAfter)
+	}
+	if c.Workload != nil && (c.WorkloadTokenTTL <= 0 || c.WorkloadTokenTTL > c.IDTokensValidFor) {
+		return fmt.Errorf("dex: WorkloadTokenTTL (%v) must be > 0 and <= IDTokensValidFor (%v)",
+			c.WorkloadTokenTTL, c.IDTokensValidFor)
 	}
 	return nil
 }
@@ -97,15 +164,40 @@ func New(cfg Config) (*Server, error) {
 	}
 	httpclient.DialControl = cfg.DialControl
 	b := newBrokerShell()
+	var wraps []func(http.Handler) http.Handler
 	if cfg.DeviceApprover != nil {
-		b.wrap = deviceGate{
+		wraps = append(wraps, deviceGate{
 			approver: cfg.DeviceApprover,
 			sealer:   cfg.ConfigSealer,
 			secure:   strings.HasPrefix(cfg.IssuerURL, "https://"),
 			spa:      cfg.HostAuthUI,
 			now:      time.Now,
-		}.wrap
+		}.wrap)
 	}
+	if cfg.Workload != nil {
+		rec, err := newWorkloadRecorder(cfg.Meter, cfg.MetricPrefix)
+		if err != nil {
+			return nil, err
+		}
+		b.workload = &workloadExchange{
+			issuer: cfg.IssuerURL,
+			host:   cfg.Workload,
+			groups: cfg.WorkloadGroups,
+			ttl:    cfg.WorkloadTokenTTL,
+			now:    time.Now,
+			rec:    rec,
+			tracer: workloadTracer(cfg.MetricPrefix),
+		}
+		wraps = append(wraps, b.workload.wrap)
+	}
+	if cfg.MCP.Resources != nil {
+		m, err := newMCPAuth(cfg, b)
+		if err != nil {
+			return nil, fmt.Errorf("dex: IssuerURL: %w", err)
+		}
+		wraps = append(wraps, m.wrap)
+	}
+	b.wrap = chain(wraps...)
 	return &Server{cfg: cfg, b: b}, nil
 }
 
@@ -117,6 +209,9 @@ func (s *Server) Start(ctx context.Context) error {
 	stor, err := newStorage(s.cfg.DatabaseURL, s.cfg.ConfigSealer, s.cfg.DeviceApprover != nil)
 	if err != nil {
 		return fmt.Errorf("dex: storage init: %w", err)
+	}
+	if s.cfg.MCP.Resources != nil {
+		stor = newMCPClients(stor, s.cfg.MCP.Resources, s.cfg.DialControl)
 	}
 
 	secrets := newSecretResolver()
@@ -130,26 +225,37 @@ func (s *Server) Start(ctx context.Context) error {
 
 	staticConns := buildStaticConnectors(ctx, secrets, s.cfg.Connectors)
 
-	srv, err := dexserver.NewServer(ctx, dexserver.Config{
-		Issuer:                  s.cfg.IssuerURL,
-		Storage:                 stor,
-		Connectors:              staticConns,
-		Web:                     dexserver.WebConfig{HostAuthUI: s.cfg.HostAuthUI},
-		Logger:                  slog.Default(),
-		IDTokensValidFor:        s.cfg.IDTokensValidFor,
-		Signer:                  localSigner,
-		EnableClientCredentials: true, // ARMORNET FORK: required for agent M2M auth
-		AllowNoConnectors:       true, // ARMORNET FORK: connectors are seeded dynamically after startup
-		SkipApprovalScreen:      true, // upstream IdP (GitHub/Auth0/etc.) handles user consent; Dex consent is redundant
-		// One bad tenant connector must not stop init: fixing it needs login,
-		// which needs this server. Dex still refuses when EVERY connector fails.
-		ContinueOnConnectorFailure: true,
+	// Without a policy Dex panics on every refresh grant. Rotation stays on
+	// (the flag disables it): public clients hold refresh tokens with no secret.
+	refreshPolicy, err := dexserver.NewRefreshTokenPolicy(slog.Default(), false, "", "", "")
+	if err != nil {
+		return fmt.Errorf("dex: refresh policy: %w", err)
+	}
+
+	srv, err := awaitConnectors(ctx, s.cfg.ConnectorWait, time.Sleep, func() (*dexserver.Server, error) {
+		return dexserver.NewServer(ctx, dexserver.Config{
+			Issuer:                  s.cfg.IssuerURL,
+			Storage:                 stor,
+			Connectors:              staticConns,
+			Web:                     dexserver.WebConfig{HostAuthUI: s.cfg.HostAuthUI},
+			Logger:                  slog.Default(),
+			IDTokensValidFor:        s.cfg.IDTokensValidFor,
+			RefreshTokenPolicy:      refreshPolicy,
+			Signer:                  localSigner,
+			Meter:                   s.cfg.Meter,
+			EnableClientCredentials: true, // ARMORNET FORK: required for agent M2M auth
+			AllowNoConnectors:       true, // ARMORNET FORK: connectors are seeded dynamically after startup
+			SkipApprovalScreen:      true, // upstream IdP (GitHub/Auth0/etc.) handles user consent; Dex consent is redundant
+			// One bad tenant connector must not stop init: fixing it needs login,
+			// which needs this server. Dex still refuses when EVERY connector fails.
+			ContinueOnConnectorFailure: true,
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("dex: server init: %w", err)
 	}
 
-	s.b.initialise(srv, stor, secrets)
+	s.b.initialise(srv, stor, secrets, localSigner)
 
 	for _, seeder := range s.cfg.Seeders {
 		slog.InfoContext(ctx, "dex: running startup seeder", "seeder", seeder.Name())
@@ -252,6 +358,30 @@ func (s *Server) NewVerifier(ctx context.Context, issuerURL string) *oidc.IDToke
 	// by which point Dex's Start() has completed and the handler is ready.
 	keySet := oidc.NewRemoteKeySet(ctx, issuerURL+"/keys")
 	return oidc.NewVerifier(issuerURL, keySet, &oidc.Config{SkipClientIDCheck: true})
+}
+
+// awaitConnectors retries build while it fails only because every connector
+// failed to open, doubling the delay up to w.Max until w.Timeout has passed.
+// Any other error is a configuration error and returns at once: waiting two
+// minutes to report a bad DSN helps nobody.
+func awaitConnectors[T any](ctx context.Context, w ConnectorWait, sleep func(time.Duration), build func() (T, error)) (T, error) {
+	delay, waited := w.Initial, time.Duration(0)
+	for {
+		v, err := build()
+		if err == nil || !errors.Is(err, dexserver.ErrAllConnectorsFailed) || waited >= w.Timeout {
+			return v, err
+		}
+		if ctx.Err() != nil {
+			return v, ctx.Err()
+		}
+		// The last delay is cut short so the total never passes the timeout.
+		d := min(delay, w.Timeout-waited)
+		slog.WarnContext(ctx, "dex: no connector opened; is the identity provider up? retrying",
+			"in", d, "waited", waited, "timeout", w.Timeout)
+		sleep(d)
+		waited += d
+		delay = min(delay*2, w.Max)
+	}
 }
 
 // seed reruns a whole seeder on a serialization failure: two servers seeding

@@ -20,6 +20,11 @@ jobs:
           go-version-file: go.mod
       # Each module has its own go.mod, so one `./...` never reaches the rest.
       - run: |
-          for m in . authn authz ginauthz examples/gin-basic; do
+          for m in $(git ls-files '*go.mod' | xargs -n1 dirname); do
             (cd "$m" && go vet ./... && go test -race -count=1 ./...)
           done
+      # AxA is a product on its own: its example host builds with nothing from
+      # the project it was extracted from.
+      - run: |
+          cd examples/agents
+          if go list -deps ./... | grep ArmornetIO/armornet; then exit 1; fi

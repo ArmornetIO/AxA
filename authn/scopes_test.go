@@ -1,103 +1,57 @@
 package authn_test
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/ArmornetIO/axa/authn"
 )
 
-func TestGrantableScopes_AdminRolesGetEverything(t *testing.T) {
+var catalog = authn.ScopeCatalog{"things:read", "things:write", "dns:admin", "tokens:manage", "notes:read"}
+
+func TestAdminRolesGrantEverything(t *testing.T) {
 	for _, role := range []string{"owner", "admin", "god_admin"} {
-		got := authn.GrantableScopes(role)
-		if len(got) != len(authn.KnownScopes) {
-			t.Fatalf("role %q: got %d scopes, want all %d", role, len(got), len(authn.KnownScopes))
+		if got := catalog.Grantable(role); !slices.Equal(got, []string(catalog)) {
+			t.Fatalf("role %q grants %v, want the whole catalog", role, got)
 		}
-		for _, s := range authn.KnownScopes {
-			if !authn.CanGrant(role, s) {
-				t.Errorf("role %q must be able to grant %q", role, s)
-			}
-		}
+	}
+	// A caller cannot change the host's catalog through what it was handed.
+	catalog.Grantable("owner")[0] = "changed"
+	if catalog[0] != "things:read" {
+		t.Fatal("Grantable returned the catalog's own backing array")
 	}
 }
 
-func TestGrantableScopes_MemberReadOnly(t *testing.T) {
-	got := authn.GrantableScopes("member")
-	want := []string{
-		"agents:read",
-		"assessment:read",
-		"codebase:read",
-		"dns:read",
-		"docs:read",
-		"editor:read",
-		"findings:read",
-		"integrations:read",
-		"jobboard:read",
-		"members:read",
-		"notifications:read",
-		"org:read",
-		"posture:read",
-		"proxies:read",
-		"repos:read",
-		"risk:read",
-		"scada:read",
-		"secrets:read",
-		"threat:read",
-		"vendors:read",
-		"webhooks:read",
+func TestMemberGrantsReadOnly(t *testing.T) {
+	if got := catalog.Grantable("member"); !slices.Equal(got, []string{"things:read", "notes:read"}) {
+		t.Fatalf("member grants %v", got)
 	}
-	sort.Strings(got)
-	if len(got) != len(want) {
-		t.Fatalf("member scopes = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("member scopes = %v, want %v", got, want)
-		}
-	}
-	// Explicitly: a member may NOT grant write/admin/token-management scopes.
-	for _, s := range []string{"vendors:write", "dns:admin", "proxies:admin", "integrations:write", "assessment:write", "tokens:manage"} {
-		if authn.CanGrant("member", s) {
-			t.Errorf("member must NOT be able to grant %q", s)
+	for _, s := range []string{"things:write", "dns:admin", "tokens:manage"} {
+		if catalog.CanGrant("member", s) {
+			t.Errorf("member must not grant %q", s)
 		}
 	}
 }
 
-func TestGrantableScopes_UnknownRoleFailsClosed(t *testing.T) {
-	if got := authn.GrantableScopes(""); got != nil {
-		t.Errorf("empty role must grant nothing, got %v", got)
+func TestUnknownRoleGrantsNothing(t *testing.T) {
+	for _, role := range []string{"", "visitor"} {
+		if got := catalog.Grantable(role); got != nil {
+			t.Fatalf("role %q grants %v", role, got)
+		}
 	}
-	if got := authn.GrantableScopes("visitor"); got != nil {
-		t.Errorf("unknown role must grant nothing, got %v", got)
-	}
-	if authn.CanGrant("", "vendors:read") {
-		t.Error("empty role must not grant vendors:read")
-	}
-}
-
-func TestDisallowedScopes(t *testing.T) {
-	// A member requesting a read + an admin scope: only the admin scope is rejected.
-	bad := authn.DisallowedScopes("member", []string{"vendors:read", "dns:admin", "tokens:manage"})
-	sort.Strings(bad)
-	want := []string{"dns:admin", "tokens:manage"}
-	if len(bad) != len(want) || bad[0] != want[0] || bad[1] != want[1] {
-		t.Fatalf("DisallowedScopes = %v, want %v", bad, want)
-	}
-	// An admin requesting the same set: nothing rejected.
-	if bad := authn.DisallowedScopes("admin", []string{"vendors:read", "dns:admin", "tokens:manage"}); len(bad) != 0 {
-		t.Fatalf("admin should be allowed all, got disallowed %v", bad)
-	}
-	// An unknown scope is always disallowed, regardless of role.
-	if bad := authn.DisallowedScopes("owner", []string{"made:up"}); len(bad) != 1 || bad[0] != "made:up" {
-		t.Fatalf("unknown scope must be disallowed, got %v", bad)
+	if (authn.ScopeCatalog{}).CanGrant("owner", "things:read") {
+		t.Fatal("an empty catalog granted a scope")
 	}
 }
 
-func TestIsKnownScope(t *testing.T) {
-	if !authn.IsKnownScope("dns:admin") {
-		t.Error("dns:admin should be known")
+func TestDisallowed(t *testing.T) {
+	if bad := catalog.Disallowed("member", []string{"things:read", "dns:admin", "tokens:manage"}); !slices.Equal(bad, []string{"dns:admin", "tokens:manage"}) {
+		t.Fatalf("member: %v", bad)
 	}
-	if authn.IsKnownScope("made:up") {
-		t.Error("made:up should not be known")
+	if bad := catalog.Disallowed("admin", []string{"things:read", "dns:admin"}); len(bad) != 0 {
+		t.Fatalf("admin: %v", bad)
+	}
+	if bad := catalog.Disallowed("owner", []string{"made:up"}); !slices.Equal(bad, []string{"made:up"}) || catalog.Known("made:up") {
+		t.Fatalf("unknown scope: %v", bad)
 	}
 }

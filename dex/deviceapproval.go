@@ -73,7 +73,7 @@ func (g deviceGate) wrap(next http.Handler) http.Handler {
 func (g deviceGate) approve(w http.ResponseWriter, r *http.Request) bool {
 	subject := g.approver(r)
 	if subject == "" {
-		g.refuse(w, r, "Sign in to Armornet in this browser first, then enter the code again.")
+		g.refuse(w, r, "Sign in in this browser first, then enter the code again.")
 		return false
 	}
 	value, err := g.seal(deviceApproval{
@@ -105,7 +105,7 @@ func (g deviceGate) approved(r *http.Request) (string, bool) {
 }
 
 func (g deviceGate) cookie(path, value string, maxAge int) *http.Cookie {
-	return &http.Cookie{
+	return &http.Cookie{ // #nosec G124 -- HttpOnly; Secure whenever the issuer is https; Lax so the device-login redirect carries it
 		Name:     approvalCookie,
 		Value:    value,
 		Path:     path,

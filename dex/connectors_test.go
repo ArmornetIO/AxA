@@ -156,3 +156,37 @@ func TestMarshalConnectorConfig_UnsupportedType(t *testing.T) {
 		t.Errorf("expected nil bytes for nil RawConfig, got %s", b)
 	}
 }
+
+// A connector that only verifies exchanged tokens has no secret to resolve, and
+// its allowlist must reach Dex with groups on and the configured claim
+// authoritative: off, Dex reads no groups and the allowlist refuses everyone;
+// not overriding, a "groups" claim in the token would stand in for it.
+func TestMarshalOIDC_ExchangeOnlyAllowlist(t *testing.T) {
+	raw, err := marshalConnectorConfig(context.Background(), axa.OIDCConnectorConfig{
+		IssuerURL:     "https://ci.example",
+		ClientID:      "c",
+		Scopes:        []string{"profile"},
+		UserNameKey:   "repository",
+		GroupsKey:     "repository_id",
+		AllowedGroups: []string{"42"},
+	}, newSecretResolver())
+	if err != nil {
+		t.Fatalf("marshal with no secret: %v", err)
+	}
+	var got struct {
+		InsecureEnableGroups bool     `json:"insecureEnableGroups"`
+		OverrideClaimMapping bool     `json:"overrideClaimMapping"`
+		AllowedGroups        []string `json:"allowedGroups"`
+		UserNameKey          string   `json:"userNameKey"`
+		ClaimMapping         struct {
+			Groups string `json:"groups"`
+		} `json:"claimMapping"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.InsecureEnableGroups || !got.OverrideClaimMapping || got.ClaimMapping.Groups != "repository_id" ||
+		len(got.AllowedGroups) != 1 || got.AllowedGroups[0] != "42" || got.UserNameKey != "repository" {
+		t.Fatalf("dex config %s", raw)
+	}
+}

@@ -57,3 +57,15 @@ func UpstreamOfSubject(sub string) (userID, connID string) {
 	}
 	return userID, connID
 }
+
+// SubjectOf is the Dex subject a user signing in through connID is issued,
+// the inverse of UpstreamOfSubject: a host that provisions a user before their
+// first sign-in (a password account it seeds) keys the user row on it.
+func SubjectOf(userID, connID string) string {
+	var b []byte
+	b = protowire.AppendTag(b, 1, protowire.BytesType)
+	b = protowire.AppendString(b, userID)
+	b = protowire.AppendTag(b, 2, protowire.BytesType)
+	b = protowire.AppendString(b, connID)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

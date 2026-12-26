@@ -15,6 +15,10 @@ export type OrgConnector = {
   id: string;
   type: string;
   name: string;
+  /** Shared by every org; an org admin turns it off rather than deleting it. */
+  global: boolean;
+  /** A global this org turned off; only ever set on a global. */
+  disabled?: boolean;
 };
 
 export type OrgInfo = {
@@ -69,6 +73,21 @@ export async function deleteConnector(
     "DELETE",
     `/api/admin/orgs/${encodeURIComponent(orgId)}/connectors/${encodeURIComponent(connectorId)}`,
     { credentials: true },
+  );
+  if (!r.ok) throw new Error(r.error || `${r.status}`);
+}
+
+// setConnectorDisabled takes a global connector off this org's sign-in, or
+// puts it back. An org's own connectors are deleted instead.
+export async function setConnectorDisabled(
+  orgId: string,
+  connectorId: string,
+  disabled: boolean,
+): Promise<void> {
+  const r = await send<unknown>(
+    "PATCH",
+    `/api/admin/orgs/${encodeURIComponent(orgId)}/connectors/${encodeURIComponent(connectorId)}`,
+    { body: { disabled }, credentials: true },
   );
   if (!r.ok) throw new Error(r.error || `${r.status}`);
 }

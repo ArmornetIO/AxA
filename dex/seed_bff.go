@@ -10,21 +10,36 @@ import (
 	dexstorage "github.com/ArmornetIO/axa/internal/dex/storage"
 )
 
-// BFFClientSeeder upserts armornet-bff on every start so the stored secret
-// matches ARMORNET_IDENTITY_CLIENT_SECRET; drift meant 502s on callback.
+// BFFClientSeeder upserts the host's own confidential client, the one its
+// server signs browsers in with, on every start so the stored secret matches
+// the configured one; drift meant 502s on callback.
 type BFFClientSeeder struct {
+	// ID is the client id the host's server presents. Required.
+	ID string
+	// Title is shown on the consent screen.
+	Title string
 	// Secret is plaintext; Dex hashes it on write.
 	Secret string
 	// RedirectURI must match identity.redirect_uri in the server config.
 	RedirectURI string
+	// ExtraRedirectURIs are further callbacks on the host's own origin, for a
+	// flow that finishes somewhere other than the SPA (the access hand-off).
+	ExtraRedirectURIs []string
+}
+
+func (s *BFFClientSeeder) redirectURIs() []string {
+	return append([]string{s.RedirectURI}, s.ExtraRedirectURIs...)
 }
 
 func (s *BFFClientSeeder) Name() string { return "bff-oauth2-client" }
 
 func (s *BFFClientSeeder) Seed(ctx context.Context, b axa.Broker) error {
 	if s.Secret == "" {
-		slog.WarnContext(ctx, "dex: BFF client not seeded — ARMORNET_IDENTITY_CLIENT_SECRET is unset")
+		slog.WarnContext(ctx, "dex: BFF client not seeded: no client secret is configured")
 		return nil
+	}
+	if s.ID == "" {
+		return errors.New("dex: BFFClientSeeder needs an ID")
 	}
 
 	bk, ok := b.(*broker)
@@ -33,11 +48,11 @@ func (s *BFFClientSeeder) Seed(ctx context.Context, b axa.Broker) error {
 	}
 
 	cl := dexstorage.Client{
-		ID:           "armornet-bff",
+		ID:           s.ID,
 		Secret:       s.Secret,
-		Name:         "Armornet BFF",
-		LogoURL:      "https://placeholder.invalid/logo.png",
-		RedirectURIs: []string{s.RedirectURI},
+		Name:         s.Title,
+		LogoURL:      placeholderLogo,
+		RedirectURIs: s.redirectURIs(),
 		Public:       false,
 	}
 
@@ -51,9 +66,9 @@ func (s *BFFClientSeeder) Seed(ctx context.Context, b axa.Broker) error {
 	}
 
 	// Exists: resync to the env var, or the seed and k8s secret drift apart.
-	if err := bk.stor.UpdateClient(ctx, "armornet-bff", func(old dexstorage.Client) (dexstorage.Client, error) {
+	if err := bk.stor.UpdateClient(ctx, s.ID, func(old dexstorage.Client) (dexstorage.Client, error) {
 		old.Secret = s.Secret
-		old.RedirectURIs = []string{s.RedirectURI}
+		old.RedirectURIs = s.redirectURIs()
 		if old.LogoURL == "" {
 			old.LogoURL = cl.LogoURL
 		}

@@ -1,0 +1,11 @@
+# What an IdP group may touch. A group that matches a pattern holds the
+# relation on the object for the length of one check; nothing is stored.
+# Groups arrive prefixed "idp:" (see carry in main.go). These are Keycloak's
+# group names; idps/ has the same file for Auth0 scopes and Google Groups.
+version: 1
+claim: groups
+mappings:
+  - pattern: "^idp:(?P<report>[a-z0-9]+)-readers$"
+    tuples:
+      - relation: viewer
+        object: "report:{report}"

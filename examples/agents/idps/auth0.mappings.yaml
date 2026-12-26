@@ -1,0 +1,8 @@
+# Auth0: a "group" is a scope the application is granted on the API.
+version: 1
+claim: groups
+mappings:
+  - pattern: "^idp:read:(?P<report>[a-z0-9]+)$"
+    tuples:
+      - relation: viewer
+        object: "report:{report}"

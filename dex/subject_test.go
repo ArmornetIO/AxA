@@ -49,3 +49,10 @@ func TestUpstreamOfSubject(t *testing.T) {
 		}
 	}
 }
+
+func TestSubjectOfRoundTrips(t *testing.T) {
+	user, conn := UpstreamOfSubject(SubjectOf("grand", "local"))
+	if user != "grand" || conn != "local" {
+		t.Fatalf("got %q %q", user, conn)
+	}
+}

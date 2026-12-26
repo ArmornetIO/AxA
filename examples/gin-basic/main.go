@@ -1,4 +1,4 @@
-// gin-basic puts a Gin API behind identity's browser sign-in: Dex, axa/web
+// gin-basic puts a Gin API behind AxA's browser sign-in: Dex, axa/web
 // and the API in one process, with Dex's mock connector as the IdP.
 package main
 
@@ -46,7 +46,7 @@ func main() {
 }
 
 func run(ctx context.Context, stop context.CancelFunc) error {
-	dsn := env("DATABASE_URL", "postgres://postgres:identity@localhost:5433/identity?sslmode=disable")
+	dsn := env("DATABASE_URL", "postgres://postgres:axa@localhost:5433/axa?sslmode=disable")
 	// Port 8081, so it runs beside an armornet dev server on 8080.
 	base := env("BASE_URL", "http://localhost:8081")
 	issuer := base + "/dex"
@@ -57,7 +57,7 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 	}
 	defer db.Close()
 
-	// Identity never migrates on its own; the host applies the reference DDL.
+	// AxA never migrates on its own; the host applies the reference DDL.
 	// Every statement is idempotent, so running it on each start is fine here.
 	for _, ddl := range []string{pgstore.Schema(), dex.Schema()} {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
@@ -85,7 +85,7 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 	}
 	go func() {
 		if err := svc.Start(ctx); err != nil {
-			slog.Error("identity service stopped", "err", err)
+			slog.Error("axa service stopped", "err", err)
 			stop()
 		}
 	}()
@@ -130,8 +130,8 @@ func run(ctx context.Context, stop context.CancelFunc) error {
 
 	api := r.Group("/api", requireSession(auth))
 	api.GET("/hello", func(c *gin.Context) {
-		sess := c.MustGet("session").(authn.SessionRecord)
-		c.JSON(http.StatusOK, gin.H{"hello": sess.Subject, "org_id": sess.OrgID})
+		who := session(c)
+		c.JSON(http.StatusOK, gin.H{"hello": who.Subject, "org_id": who.OrgID})
 	})
 
 	// ADDR differs from BASE_URL's port only behind a proxy — the custom-login
@@ -183,9 +183,16 @@ func requireSession(auth *web.Handlers) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "sign in first"})
 			return
 		}
-		c.Set("session", sess)
+		c.Set(sessionKey, sess)
 		c.Next()
 	}
+}
+
+const sessionKey = "axa.session"
+
+// session is the caller requireSession admitted. Only handlers behind it may ask.
+func session(c *gin.Context) authn.SessionRecord {
+	return c.MustGet(sessionKey).(authn.SessionRecord)
 }
 
 func ensureOrg(ctx context.Context, orgs *pgstore.OrgStore) error {

@@ -1,0 +1,8 @@
+# Google: a "group" is the address of a Google Group the service account is in.
+version: 1
+claim: groups
+mappings:
+  - pattern: "^idp:(?P<report>[a-z0-9]+)-readers@example\\.com$"
+    tuples:
+      - relation: viewer
+        object: "report:{report}"

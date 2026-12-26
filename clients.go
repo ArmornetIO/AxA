@@ -22,6 +22,13 @@ type ClientStore interface {
 	RotateSecret(ctx context.Context, id string) (secret string, err error)
 }
 
+// Credentials is an agent client's id and secret, as handed to whoever will
+// run the agent. The secret exists in the clear only here.
+type Credentials struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
 type Client struct {
 	ID   string
 	Name string

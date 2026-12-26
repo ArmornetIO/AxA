@@ -53,6 +53,9 @@ const (
 	// ReasonNotAdmitted ("not in": holding page) is not tier_excluded ("in, not
 	// this part"). The value is the wire code the SPA branches on.
 	ReasonNotAdmitted = "alpha_access_required"
+	// ReasonGrantRequired means the org lacks a grant the route needs: one part
+	// sold on its own, not a tier to upgrade.
+	ReasonGrantRequired = "grant_required"
 	// ReasonQuotaExhausted's value is a wire code the console reads, and it stays
 	// 429 at the front door: clients read that status.
 	ReasonQuotaExhausted = "quota_exceeded"

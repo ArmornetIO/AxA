@@ -59,6 +59,22 @@ export function inviteStatus(
   return "pending";
 }
 
+/** Why a binding would be refused, or '' when it is fine. A domain invite
+ *  admits everyone on that domain, so a typo there costs far more than a
+ *  mistyped address; both shapes are checked before anything is sent. */
+export function inviteBindingError(kind: InviteKind, binding: string): string {
+  const v = binding.trim();
+  if (!v) return kind === "user" ? "Enter an email address." : "Enter a domain.";
+  if (kind === "user") {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)
+      ? ""
+      : "That does not look like an email address.";
+  }
+  if (v.startsWith("@")) return "Enter the domain on its own, without the leading @.";
+  if (v.includes("@")) return "Enter a domain, not an email address.";
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(v) ? "" : "That does not look like a domain.";
+}
+
 /** The link an invitee opens to redeem. Built from the caller's own origin.
  *
  *  `path` is the host's redemption ROUTE, not an identity endpoint — a host
@@ -74,13 +90,13 @@ export function inviteLink(
 }
 
 export async function listInvites(orgID: string): Promise<Invite[]> {
-  const r = await send<Invite[]>(
+  const r = await send<{ items?: Invite[] }>(
     "GET",
     `/api/admin/orgs/${encodeURIComponent(orgID)}/invites`,
     { credentials: true },
   );
   if (!r.ok) throw new Error(r.error || `${r.status}`);
-  return r.data ?? [];
+  return r.data?.items ?? [];
 }
 
 export async function createInvite(

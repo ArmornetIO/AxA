@@ -5,6 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -138,4 +143,87 @@ func (s *MemJTIStore) Record(_ context.Context, jti string, expiry time.Time) er
 	defer s.mu.Unlock()
 	s.entries[jti] = expiry
 	return nil
+}
+
+// handleBackchannelLogout implements OIDC Back-Channel Logout 1.0.
+func (h *Handlers) handleBackchannelLogout(w http.ResponseWriter, r *http.Request) {
+	if h.LogoutVerifier == nil {
+		w.WriteHeader(http.StatusNotImplemented)
+		return
+	}
+	// Spec §2.5.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/x-www-form-urlencoded" {
+		handleError(w, r, errInvalidRequest)
+		return
+	}
+	// A logout_token is a compact JWT, never large.
+	body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		handleError(w, r, errInvalidRequest)
+		return
+	}
+	rawToken := form.Get("logout_token")
+	if rawToken == "" {
+		handleError(w, r, errInvalidRequest)
+		return
+	}
+	ctx := r.Context()
+
+	claims, err := h.LogoutVerifier.ValidateLogoutToken(ctx, rawToken)
+	if err != nil {
+		handleError(w, r, fmt.Errorf("%w: %w", errInvalidLogoutToken, err))
+		return
+	}
+
+	if h.JTIs != nil {
+		seen, err := h.JTIs.HasSeen(ctx, claims.JTI)
+		if err != nil {
+			slog.ErrorContext(ctx, "backchannel-logout: jti store error", "err", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if seen {
+			// Duplicate delivery is idempotent per spec §2.6.
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if err := h.JTIs.Record(ctx, claims.JTI, claims.Expiry); err != nil {
+			slog.WarnContext(ctx, "backchannel-logout: failed to record jti", "err", err)
+		}
+	}
+
+	if h.Sessions == nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Fall through to subject-wide: the provider's sid and our sessions.id rarely
+	// agree, and OK on a zero-row delete claims a logout that never happened.
+	if claims.SID != "" {
+		n, err := h.Sessions.DeleteBySubjectAndSID(ctx, claims.Subject, claims.SID)
+		if err != nil {
+			slog.ErrorContext(ctx, "backchannel-logout: delete by sid failed",
+				"subject", claims.Subject, "sid", claims.SID, "err", err)
+		}
+		if err == nil && n > 0 {
+			slog.InfoContext(ctx, "backchannel-logout: sid-scoped logout", "subject", claims.Subject, "sid", claims.SID)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		slog.WarnContext(ctx, "backchannel-logout: sid matched no session, ending all for subject",
+			"subject", claims.Subject, "sid", claims.SID)
+	}
+
+	if err := h.Sessions.DeleteBySubject(ctx, claims.Subject); err != nil {
+		slog.ErrorContext(ctx, "backchannel-logout: delete by subject failed", "subject", claims.Subject, "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	slog.InfoContext(ctx, "backchannel-logout: subject-wide logout", "subject", claims.Subject)
+	w.WriteHeader(http.StatusOK)
 }

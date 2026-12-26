@@ -62,12 +62,14 @@ export {
   listConnectors,
   createConnector,
   deleteConnector,
+  setConnectorDisabled,
   testConnector,
 } from "./connectors";
 export type { OrgConnector, OrgInfo } from "./connectors";
 
 export {
   inviteStatus,
+  inviteBindingError,
   inviteLink,
   listInvites,
   createInvite,
@@ -75,14 +77,28 @@ export {
 } from "./invites";
 export type { Invite, InviteKind, InviteRole, InviteStatus } from "./invites";
 
-export {
-  listPATs,
-  createPAT,
-  revokePAT,
-  listGrantableScopes,
-} from "./tokens";
+export { listPATs, createPAT, revokePAT, listGrantableScopes } from "./tokens";
 export type {
   PersonalAccessToken,
   CreatePATInput,
   CreatePATResponse,
 } from "./tokens";
+
+export {
+  getDirectory,
+  setDirectoryDefaultRole,
+  listDirectoryGroups,
+  setDirectoryGroupRole,
+  previewDirectoryMode,
+  setDirectoryMode,
+  mintSCIMToken,
+  revokeSCIMToken,
+} from "./directory";
+export type {
+  Directory,
+  DirectoryMode,
+  DirectoryGroup,
+  DirectoryPreview,
+  DirectoryPreviewRow,
+  SCIMTokenCreated,
+} from "./directory";

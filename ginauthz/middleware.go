@@ -118,6 +118,8 @@ func refusalText(reason string) string {
 		return "legal acceptance required"
 	case ReasonTierExcluded:
 		return "not included in this plan"
+	case ReasonGrantRequired:
+		return "not included in this organization's entitlements"
 	case ReasonQuotaExhausted:
 		return "org quota exceeded"
 	default:
@@ -154,6 +156,7 @@ const (
 	// refusal is a 403 too.
 	ReasonConsentRequired = "legal_acceptance_required"
 	ReasonTierExcluded    = "tier_excluded"
+	ReasonGrantRequired   = "grant_required"
 	ReasonQuotaExhausted  = "quota_exceeded"
 )
 
